@@ -347,6 +347,7 @@ class MainWindow(QMainWindow):
         self.req.edit.connect(self.worker.apply_edit)
         self.req.flush.connect(self.worker.flush)
         self.req.setTheme.connect(self.worker.set_theme)
+        self.req.setActiveSlot.connect(self.worker.set_active_slot)
         self.req.applyMacro.connect(self.worker.apply_macro)
         self.req.readMacro.connect(self.worker.read_macro)
         self.req.makeBackup.connect(self.worker.make_backup)

@@ -27,6 +27,7 @@ class DeviceRequests(QObject):
     edit = Signal(object)          # fn(doc) -> None
     flush = Signal()
     setTheme = Signal(int)
+    setActiveSlot = Signal(int)    # сделать профиль 0..2 активным (cur_slot в записи геймпада)
     applyMacro = Signal(dict)
     readMacro = Signal(int, int)
     makeBackup = Signal(str)       # путь или "" для папки по умолчанию
@@ -241,6 +242,51 @@ class DeviceWorker(QObject):
         self._busy_op = False
         self.theme = got if got is not None else theme
         self.themeChanged.emit(self.theme)
+
+    @Slot(int)
+    def set_active_slot(self, slot: int) -> None:
+        """Сделать профиль ``slot`` (0..2) активным: записать cur_slot в запись и сохранить во флеш."""
+        if self.device is None or self.doc is None or self.base_raw is None:
+            self.errorOccurred.emit("Геймпад не подключён")
+            return
+        if slot not in (0, 1, 2):
+            return
+        if self._timer is not None and self._timer.isActive():
+            self._timer.stop()
+            self._flush()
+        if self.device is None or self.doc is None or self.base_raw is None:
+            return
+        if self.doc["slots"][slot]["flag"] != "enabled":
+            self.errorOccurred.emit(f"Профиль {slot + 1} не создан — активировать нечего")
+            return
+        if self.doc.get("cur_slot") == slot:
+            return
+        new_doc = copy.deepcopy(self.doc)
+        new_doc["cur_slot"] = slot
+        try:
+            new_raw, changed = config.encode(new_doc, self.base_raw)
+        except Exception as err:  # noqa: BLE001
+            self.errorOccurred.emit(f"Ошибка подготовки активации профиля: {err}")
+            return
+        if not changed:
+            return
+        span = config.changed_span(self.base_raw, new_raw)
+        if span is None:
+            return
+        self._busy_op = True
+        self.saveState.emit("saving", f"Активация профиля {slot + 1}…")
+        try:
+            self.device.write_config(new_raw, *span)
+            back = self.device.read_config()
+        except Exception as err:  # noqa: BLE001
+            self._busy_op = False
+            self._io_failed(err, "активация профиля")
+            return
+        self._busy_op = False
+        self.base_raw = back
+        self.doc = config.decode(back)
+        self.recordChanged.emit(copy.deepcopy(self.doc), back)
+        self.saveState.emit("saved", f"Профиль {slot + 1} активирован")
 
     # ------------------------------------------------------------- макросы
     @Slot(dict)

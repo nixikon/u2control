@@ -217,7 +217,8 @@ class HomePage(BasePage):
 class ProfilesPage(BasePage):
     def __init__(self, window):
         super().__init__(window, "Профили",
-                         "Три встроенных профиля в памяти геймпада. Активный профиль переключается кнопкой профиля на геймпаде.")
+                         "Три встроенных профиля в памяти геймпада. Активный профиль переключается кнопкой профиля на геймпаде "
+                         "или кнопкой «Сделать активным».")
 
     def build(self) -> None:
         self.cards: list[dict] = []
@@ -243,6 +244,11 @@ class ProfilesPage(BasePage):
             info.setWordWrap(True)
             card.body.addWidget(info)
             card.body.addWidget(divider())
+            activate_btn = QPushButton("Сделать активным")
+            activate_btn.setProperty("primary", True)
+            activate_btn.setToolTip("Переключить геймпад на этот профиль (запишется в память геймпада)")
+            activate_btn.clicked.connect(lambda _=False, n=n: self.window.req.setActiveSlot.emit(n))
+            card.body.addWidget(activate_btn)
             btn_row = QHBoxLayout()
             edit_btn = QPushButton("Редактировать")
             create_btn = QPushButton("Создать профиль")
@@ -257,7 +263,7 @@ class ProfilesPage(BasePage):
             row.addWidget(card, 1)
 
             w = {"card": card, "pill": pill, "name": name, "info": info, "edit": edit_btn,
-                 "create": create_btn, "delete": delete_btn, "n": n, "loading": False}
+                 "create": create_btn, "delete": delete_btn, "activate": activate_btn, "n": n, "loading": False}
             self.cards.append(w)
             name.editingFinished.connect(lambda n=n: self._rename(n))
             edit_btn.clicked.connect(lambda _=False, n=n: self._edit(n))
@@ -326,6 +332,7 @@ class ProfilesPage(BasePage):
                 w["create"].hide()
                 w["delete"].show()
                 w["edit"].setEnabled(True)
+                w["activate"].setVisible(cur != n)
                 if cur == n:
                     w["pill"].set_state("Активен", GREEN)
                 else:
@@ -353,6 +360,7 @@ class ProfilesPage(BasePage):
                 w["create"].show()
                 w["delete"].hide()
                 w["edit"].setEnabled(False)
+                w["activate"].setVisible(False)
                 if cur == n:
                     w["pill"].set_state("Активен, но пуст", YELLOW)
                 elif slot["flag"] in ("disabled", "off", "0x00000000"):

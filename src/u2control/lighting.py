@@ -166,6 +166,29 @@ def custom_pattern(key: str, a: str, b: str, c: str) -> list[str]:
     return colors
 
 
+def apply_scope_colors(pattern: list[str], existing: list[str], scope: str) -> list[str]:
+    """Смешать 24 цвета шаблона с текущими цветами: ``both`` — весь шаблон,
+    ``left`` — только левое кольцо (0..11), ``right`` — только правое (12..23)."""
+    if len(pattern) != 24 or len(existing) != 24:
+        raise ValueError("нужно ровно 24 цвета")
+    if scope == "left":
+        return list(pattern[:12]) + list(existing[12:])
+    if scope == "right":
+        return list(existing[:12]) + list(pattern[12:])
+    return list(pattern)
+
+
+def fill_scope_colors(color: str, existing: list[str], scope: str) -> list[str]:
+    """Залить одним цветом оба кольца, только левое или только правое."""
+    if len(existing) != 24:
+        raise ValueError("нужно ровно 24 цвета")
+    if scope == "left":
+        return [color] * 12 + list(existing[12:])
+    if scope == "right":
+        return list(existing[:12]) + [color] * 12
+    return [color] * 24
+
+
 # --------------------------------------------------------------------------- динамическая тема: пресеты пар цветов
 # Используются и для «перелива» (тема 2), и для «колеса» (тема 3); цвета можно менять в интерфейсе.
 DYNAMIC_PRESETS: list[tuple[str, str, str]] = [

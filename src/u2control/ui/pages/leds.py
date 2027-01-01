@@ -137,6 +137,7 @@ class LedsPage(BasePage):
         self.dyn_a, self.dyn_b = "#7c5cff", "#22d3ee"
         self._pending_theme: int | None = None
         self._pending_since = 0.0
+        self.scope = "both"            # куда применять шаблоны/заливку: both | left | right
         self.tpl_colors = dict(lighting.DEFAULT_TEMPLATE_COLORS)
         saved = window.settings.get("led_templates")
         if isinstance(saved, list) and len(saved) == 3 and all(isinstance(x, str) and lighting.HEX_RE.match(x) for x in saved):
@@ -156,13 +157,6 @@ class LedsPage(BasePage):
         self.pad.setMinimumHeight(400)
         self.pad.ledClicked.connect(self._led_clicked)
         left.body.addWidget(self.pad, 1)
-        self.active_note = QLabel("")
-        self.active_note.setWordWrap(True)
-        self.active_note.setStyleSheet(
-            f"color: {YELLOW}; background: rgba(251,191,36,0.09); border: 1px solid rgba(251,191,36,0.35);"
-            "border-radius: 9px; padding: 8px 10px; font-size: 9pt;")
-        self.active_note.hide()
-        left.body.addWidget(self.active_note)
         self.led_hint = hint("В статическом режиме кликните по светодиоду на кольце, чтобы выбрать его.")
         left.body.addWidget(self.led_hint)
         row.addWidget(left, 5)
@@ -194,6 +188,21 @@ class LedsPage(BasePage):
         self.mode_hint = hint("")
         mode_card.body.addWidget(self.mode_hint)
         col.addWidget(mode_card)
+
+        # Предупреждение о неактивном профиле — справа, прямо под режимами, чтобы было видно без прокрутки.
+        self.active_note = QLabel("")
+        self.active_note.setWordWrap(True)
+        self.active_note.setStyleSheet(
+            f"color: {YELLOW}; background: rgba(251,191,36,0.09); border: 1px solid rgba(251,191,36,0.35);"
+            "border-radius: 9px; padding: 8px 10px; font-size: 9pt;")
+        self.active_note.hide()
+        col.addWidget(self.active_note)
+        self.activate_btn = QPushButton("Сделать профиль активным")
+        self.activate_btn.setProperty("primary", True)
+        self.activate_btn.setCursor(Qt.PointingHandCursor)
+        self.activate_btn.clicked.connect(self._activate_edit_profile)
+        self.activate_btn.hide()
+        col.addWidget(self.activate_btn)
 
         settings_card = Card(spacing=10)
         self.stack = QStackedWidget()
@@ -228,6 +237,26 @@ class LedsPage(BasePage):
         lay = QVBoxLayout(p)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
+
+        sl = QLabel("КУДА ПРИМЕНЯТЬ ШАБЛОНЫ И ЗАЛИВКУ")
+        sl.setObjectName("groupLabel")
+        lay.addWidget(sl)
+        srow = QHBoxLayout()
+        srow.setSpacing(6)
+        self.scope_buttons: dict[str, QPushButton] = {}
+        for key, text, tip in (("both", "Оба кольца", "Шаблон применяется и к левому, и к правому кольцу вокруг стиков."),
+                               ("left", "Левое кольцо", "Меняется только кольцо вокруг левого стика; правое остаётся как было."),
+                               ("right", "Правое кольцо", "Меняется только кольцо вокруг правого стика; левое остаётся как было.")):
+            b = QPushButton(text)
+            b.setObjectName("funcChip")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setMinimumHeight(34)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, k=key: self._scope_clicked(k))
+            self.scope_buttons[key] = b
+            srow.addWidget(b, 1)
+        lay.addLayout(srow)
 
         gl = QLabel("ПРЕСЕТЫ (ЦВЕТА A / B / C)")
         gl.setObjectName("groupLabel")
@@ -268,7 +297,8 @@ class LedsPage(BasePage):
         for c in range(2):
             pg.setColumnStretch(c, 1)
         lay.addLayout(pg)
-        lay.addWidget(hint("Шаблон раскрашивает все 24 светодиода сразу. Цвета A, B и C можно менять — иконки обновятся."))
+        lay.addWidget(hint("Шаблон применяется к выбранным кольцам (оба / только левое / только правое). Цвета A, B и C "
+                           "можно менять — иконки шаблонов обновятся."))
 
         lay.addWidget(divider())
         gl2 = QLabel("СВОИ ЦВЕТА СВЕТОДИОДОВ")
@@ -296,11 +326,13 @@ class LedsPage(BasePage):
             self.swatches.append(sw)
             sw_grid.addWidget(sw, i // 8, i % 8)
         lay.addLayout(sw_grid)
-        self.apply_all_btn = QPushButton("Задать один цвет всем 24…")
-        self.apply_all_btn.clicked.connect(self._pick_all)
-        lay.addWidget(self.apply_all_btn, 0)
-        lay.addWidget(hint("Номера 1–12 — левое кольцо (по часовой стрелке от верха), 13–24 — правое кольцо."))
+        self.fill_btn = QPushButton("Залить выбранным цветом: оба кольца")
+        self.fill_btn.clicked.connect(self._fill_scope)
+        lay.addWidget(self.fill_btn, 0)
+        lay.addWidget(hint("Номера 1–12 — левое кольцо (по часовой стрелке от верха), 13–24 — правое кольцо. "
+                           "Кнопка выше заливает одним цветом выбранное кольцо или оба сразу."))
         self.custom_color.colorChanged.connect(self._set_custom_color)
+        lay.addStretch(1)
         return p
 
     def _build_dynamic_page(self) -> QWidget:
@@ -330,6 +362,8 @@ class LedsPage(BasePage):
         self.hot_speed = SliderRow("Скорость вращения (1–15)", 1, 15)
         self.hot_speed.valueChanged.connect(self._set_speed)
         lay.addWidget(self.hot_speed)
+        lay.addWidget(hint("Динамическая подсветка геймпада всегда горит на обоих кольцах одними цветами. "
+                           "Отдельно левое или правое кольцо настраивается в «Статической» подсветке."))
 
         lay.addWidget(divider())
         gl2 = QLabel("ПРЕСЕТЫ (ЦВЕТА МОЖНО МЕНЯТЬ)")
@@ -371,6 +405,7 @@ class LedsPage(BasePage):
                            "у каждого типа свои сохранённые цвета."))
         self.dyn_a_btn.colorChanged.connect(lambda _c: self._dyn_color_changed("a"))
         self.dyn_b_btn.colorChanged.connect(lambda _c: self._dyn_color_changed("b"))
+        lay.addStretch(1)
         return p
 
     # ------------------------------------------------------------ режимы
@@ -379,6 +414,8 @@ class LedsPage(BasePage):
             return
         if key == self.mode:
             self._sync_mode_buttons()
+            if key != "off":
+                self._auto_activate()
             return
         self.mode = key
         self._sync_mode_buttons()
@@ -387,6 +424,8 @@ class LedsPage(BasePage):
             self._pending_theme = target
             self._pending_since = time.monotonic()
             self.window.req.setTheme.emit(target)
+        if key != "off":
+            self._auto_activate()
         self.refresh()
 
     def _sync_mode_buttons(self) -> None:
@@ -403,6 +442,7 @@ class LedsPage(BasePage):
             return
         if kind == self.dyn_kind:
             self._sync_kind_buttons()
+            self._auto_activate()
             return
         self.dyn_kind = kind
         self.mode = "dynamic"
@@ -411,6 +451,7 @@ class LedsPage(BasePage):
             self._pending_theme = kind
             self._pending_since = time.monotonic()
             self.window.req.setTheme.emit(kind)
+        self._auto_activate()
         self.refresh()
 
     def _sync_kind_buttons(self) -> None:
@@ -422,6 +463,20 @@ class LedsPage(BasePage):
             self._pending_theme = target
             self._pending_since = time.monotonic()
             self.window.req.setTheme.emit(target)
+
+    def _auto_activate(self) -> None:
+        """Если на геймпаде нет активного пользовательского профиля (стандартный режим),
+        автоматически активируем редактируемый профиль — иначе подсветка не применится."""
+        if self.doc is None or not self.connected:
+            return
+        cur = self.doc.get("cur_slot", 3)
+        cur_ok = cur in (0, 1, 2) and self.doc["slots"][cur]["flag"] == "enabled"
+        if not cur_ok:
+            self.window.req.setActiveSlot.emit(self.window.edit_slot)
+
+    def _activate_edit_profile(self) -> None:
+        if self.connected and self.doc is not None:
+            self.window.req.setActiveSlot.emit(self.window.edit_slot)
 
     # ------------------------------------------------------------ динамика
     def _dyn_color_changed(self, which: str) -> None:
@@ -441,6 +496,7 @@ class LedsPage(BasePage):
         else:
             self.edit_section("led_dynamic", lambda s: s["led_dynamic"].update(color=a, bg_color=b))
         self._ensure_theme(self.dyn_kind)
+        self._auto_activate()
 
     def _apply_preset(self, a: str, b: str) -> None:
         if self._loading or self.doc is None:
@@ -461,6 +517,28 @@ class LedsPage(BasePage):
         self.dyn_kind = 3
         self.mode = "dynamic"
         self._ensure_theme(3)
+        self._auto_activate()
+
+    # ------------------------------------------------------------ статика: кольца
+    def _scope_clicked(self, key: str) -> None:
+        if self._loading:
+            return
+        self.scope = key if key in ("both", "left", "right") else "both"
+        self._sync_scope_buttons()
+
+    def _sync_scope_buttons(self) -> None:
+        was = self._loading
+        self._loading = True
+        try:
+            for key, btn in self.scope_buttons.items():
+                btn.setChecked(key == self.scope)
+            self._update_fill_btn()
+        finally:
+            self._loading = was
+
+    def _update_fill_btn(self) -> None:
+        names = {"both": "оба кольца", "left": "левое кольцо", "right": "правое кольцо"}
+        self.fill_btn.setText(f"Залить выбранным цветом: {names.get(self.scope, 'оба кольца')}")
 
     # ------------------------------------------------------------ статика
     def _tpl_color_changed(self, key: str, color: str) -> None:
@@ -490,8 +568,11 @@ class LedsPage(BasePage):
         except (KeyError, ValueError):
             return
         self.mode = "static"
-        self.edit_section("led_single", lambda s: s["led_single"].__setitem__("colors", list(cols)))
+        existing = custom_led_colors(self.display_slot()[0])
+        new_colors = lighting.apply_scope_colors(cols, existing, self.scope)
+        self.edit_section("led_single", lambda s: s["led_single"].__setitem__("colors", new_colors))
         self._ensure_theme(4)
+        self._auto_activate()
 
     def _set_custom_color(self, color: str) -> None:
         if self._loading or self.doc is None:
@@ -500,6 +581,7 @@ class LedsPage(BasePage):
         self.mode = "static"
         self.edit_section("led_single", lambda s: s["led_single"]["colors"].__setitem__(idx, color))
         self._ensure_theme(4)
+        self._auto_activate()
 
     def _select_led(self, idx: int, from_swatch: bool = False) -> None:
         if self._loading:
@@ -519,18 +601,22 @@ class LedsPage(BasePage):
             return
         self._select_led(idx)
 
-    def _pick_all(self) -> None:
+    def _fill_scope(self) -> None:
+        """Залить выбранным цветом кольца согласно области: оба кольца / левое / правое."""
         if self._loading or self.doc is None:
             return
         s, _ = self.display_slot()
-        cur = custom_led_colors(s)[self.selected_led]
-        c = QColorDialog.getColor(QColor(cur), self, "Цвет для всех 24 светодиодов")
+        existing = custom_led_colors(s)
+        titles = {"both": "Цвет для обоих колец", "left": "Цвет для левого кольца", "right": "Цвет для правого кольца"}
+        c = QColorDialog.getColor(QColor(existing[self.selected_led]), self, titles.get(self.scope, "Цвет подсветки"))
         if not c.isValid():
             return
         name = c.name()
+        new_colors = lighting.fill_scope_colors(name, existing, self.scope)
         self.mode = "static"
-        self.edit_section("led_single", lambda s: s["led_single"].__setitem__("colors", [name] * 24))
+        self.edit_section("led_single", lambda s: s["led_single"].__setitem__("colors", new_colors))
         self._ensure_theme(4)
+        self._auto_activate()
 
     def _update_selected_led(self) -> None:
         idx = self.selected_led
@@ -548,24 +634,41 @@ class LedsPage(BasePage):
             self._loading = old_loading
 
     # ------------------------------------------------------------ обновление
+    def _slot_name(self, n: int) -> str:
+        s = self.doc["slots"][n]
+        return f"{n + 1} · {s['name'] or ('Профиль ' + str(n + 1))}"
+
     def _update_active_note(self) -> None:
         if self.doc is None:
             self.active_note.hide()
+            self.activate_btn.hide()
             return
         cur = self.doc.get("cur_slot", 3)
-        active_ok = cur in (0, 1, 2) and self.doc["slots"][cur]["flag"] == "enabled"
-        if active_ok:
+        cur_ok = cur in (0, 1, 2) and self.doc["slots"][cur]["flag"] == "enabled"
+        n = self.window.edit_slot
+        edit_ok = self.doc["slots"][n]["flag"] == "enabled"
+        if cur_ok and cur == n:
             self.active_note.hide()
-        else:
-            nm = ""
-            for i, slot in enumerate(self.doc["slots"]):
-                if slot["flag"] == "enabled":
-                    nm = f" (например, «{i + 1} · {slot['name'] or 'Профиль ' + str(i + 1)}»)"
-                    break
+            self.activate_btn.hide()
+            return
+        if not edit_ok:
             self.active_note.setText(
-                "Сейчас на геймпаде активен стандартный профиль без пользовательских настроек. Цвета подсветки хранятся "
-                f"в профилях 1–3 и применяются, когда активен один из них{nm} — переключите профиль кнопкой на геймпаде.")
+                f"Профиль {n + 1} ещё не создан. Измените любую настройку подсветки — профиль создастся и станет "
+                "активным автоматически, цвета сразу заработают.")
             self.active_note.show()
+            self.activate_btn.hide()
+            return
+        if cur_ok:
+            text = (f"Сейчас активен профиль {self._slot_name(cur)}, а подсветка настраивается для профиля "
+                    f"{self._slot_name(n)}. Изменения сохраняются в профиль {n + 1}, но геймпад показывает цвета "
+                    f"активного профиля — сделайте профиль {n + 1} активным, чтобы увидеть их.")
+        else:
+            text = (f"На геймпаде сейчас стандартный профиль (без пользовательских настроек), поэтому подсветка из профиля "
+                    f"{n + 1} не применяется. Нажмите кнопку ниже или просто измените подсветку — профиль включится сам.")
+        self.active_note.setText(text)
+        self.active_note.show()
+        self.activate_btn.setText(f"Сделать профиль {n + 1} активным")
+        self.activate_btn.show()
 
     def refresh(self) -> None:
         if self.doc is None:
@@ -602,6 +705,9 @@ class LedsPage(BasePage):
                 btn.setIcon(_mode_icon(key, self.tpl_colors))
             self.mode_hint.setText(MODE_HINTS.get(self.mode, ""))
             self.stack.setCurrentIndex({"off": 0, "static": 1, "dynamic": 2}[self.mode])
+            for key, btn in self.scope_buttons.items():
+                btn.setChecked(key == self.scope)
+            self._update_fill_btn()
             # статика
             self.selected_led = max(0, min(23, self.selected_led))
             for i, sw in enumerate(self.swatches):

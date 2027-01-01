@@ -207,6 +207,33 @@ class LightingTests(unittest.TestCase):
             self.assertTrue(lighting.HEX_RE.match(c1) and lighting.HEX_RE.match(c2))
         self.assertFalse(hasattr(lighting, "HOTWHEEL_PRESETS"))
 
+    def test_scope_colors(self):
+        from u2control import lighting
+        pattern = [f"#0000{i:02x}" for i in range(24)]
+        existing = [f"#1100{i:02x}" for i in range(24)]
+        both = lighting.apply_scope_colors(pattern, existing, "both")
+        self.assertEqual(both, pattern)
+        left = lighting.apply_scope_colors(pattern, existing, "left")
+        self.assertEqual(left[:12], pattern[:12])
+        self.assertEqual(left[12:], existing[12:])
+        right = lighting.apply_scope_colors(pattern, existing, "right")
+        self.assertEqual(right[:12], existing[:12])
+        self.assertEqual(right[12:], pattern[12:])
+        # исходные списки не мутируются
+        self.assertEqual(existing[:12], [f"#1100{i:02x}" for i in range(12)])
+        fill_both = lighting.fill_scope_colors("#abcdef", existing, "both")
+        self.assertEqual(fill_both, ["#abcdef"] * 24)
+        fill_left = lighting.fill_scope_colors("#abcdef", existing, "left")
+        self.assertEqual(fill_left[:12], ["#abcdef"] * 12)
+        self.assertEqual(fill_left[12:], existing[12:])
+        fill_right = lighting.fill_scope_colors("#abcdef", existing, "right")
+        self.assertEqual(fill_right[:12], existing[:12])
+        self.assertEqual(fill_right[12:], ["#abcdef"] * 12)
+        with self.assertRaises(ValueError):
+            lighting.apply_scope_colors(pattern[:12], existing, "both")
+        with self.assertRaises(ValueError):
+            lighting.fill_scope_colors("#abcdef", existing[:23], "both")
+
 
 class UpdaterTests(unittest.TestCase):
     def test_versions(self):
