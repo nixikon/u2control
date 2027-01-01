@@ -202,12 +202,10 @@ class LightingTests(unittest.TestCase):
     def test_preset_lists(self):
         from u2control import lighting
         self.assertGreaterEqual(len(lighting.DYNAMIC_PRESETS), 12)
-        self.assertGreaterEqual(len(lighting.HOTWHEEL_PRESETS), 8)
+        self.assertEqual(len({t for t, _a, _b in lighting.DYNAMIC_PRESETS}), len(lighting.DYNAMIC_PRESETS))
         for _title, c1, c2 in lighting.DYNAMIC_PRESETS:
             self.assertTrue(lighting.HEX_RE.match(c1) and lighting.HEX_RE.match(c2))
-        for _title, c1, c2, spd in lighting.HOTWHEEL_PRESETS:
-            self.assertTrue(lighting.HEX_RE.match(c1) and lighting.HEX_RE.match(c2))
-            self.assertTrue(1 <= spd <= 15)
+        self.assertFalse(hasattr(lighting, "HOTWHEEL_PRESETS"))
 
 
 class UpdaterTests(unittest.TestCase):
