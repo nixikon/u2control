@@ -17,8 +17,10 @@ import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
+from html import unescape
 from pathlib import Path
 from urllib import request
+from urllib.parse import unquote
 
 from . import __version__
 
@@ -86,15 +88,69 @@ def parse_release(data: dict) -> ReleaseInfo:
                        published_at=str(data.get("published_at") or ""), assets=assets)
 
 
+def _extract_tag_from_url(url: str) -> str | None:
+    """Тег из адреса вида https://github.com/<owner>/<repo>/releases/tag/v0.0.1."""
+    m = re.search(r"/releases/tag/([^/?#]+)", str(url or ""))
+    return unquote(m.group(1)) if m else None
+
+
+def _notes_from_page(html_text: str) -> str:
+    """Краткое описание релиза из мета-тега og:description страницы релиза."""
+    m = re.search(r'<meta property="og:description" content="([^"]*)"', html_text or "")
+    return unescape(m.group(1)).strip() if m else ""
+
+
+def _fetch_release_without_api(timeout: float = 6.0) -> ReleaseInfo:
+    """Резервный путь без api.github.com: у анонимного API лимит 60 запросов в час на IP.
+
+    github.com/<repo>/releases/latest перенаправляет на страницу последнего релиза
+    (оттуда берётся тег), описание — из og:description, ссылка на архив собирается
+    по шаблону U2Control-<версия>-win64.zip и проверяется HEAD-запросом.
+    """
+    ua = {"User-Agent": f"{USER_AGENT}/{__version__}"}
+    with request.urlopen(request.Request(f"{REPO_PAGE}/releases/latest", headers=ua), timeout=timeout) as resp:
+        final_url = resp.geturl()
+    tag = _extract_tag_from_url(final_url)
+    if not tag:
+        raise RuntimeError("не удалось определить последний релиз на GitHub")
+    ver = display_version(tag)
+    asset_name = f"U2Control-{ver}-win64.zip"
+    asset_url = f"{REPO_PAGE}/releases/download/{tag}/{asset_name}"
+    assets: list[dict] = []
+    try:
+        head = request.Request(asset_url, headers=ua, method="HEAD")
+        with request.urlopen(head, timeout=timeout) as r:
+            assets.append({"name": asset_name, "url": asset_url, "size": int(r.headers.get("Content-Length") or 0)})
+    except Exception:  # noqa: BLE001 — архива может не быть, тогда просто дадим ссылку на GitHub
+        pass
+    notes = ""
+    try:
+        with request.urlopen(request.Request(f"{REPO_PAGE}/releases/tag/{tag}", headers=ua), timeout=timeout) as r:
+            notes = _notes_from_page(r.read(262144).decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001
+        pass
+    return ReleaseInfo(tag=tag, name=f"U2 Control {ver}", notes=notes,
+                       html_url=f"{REPO_PAGE}/releases/tag/{tag}", assets=assets)
+
+
 def fetch_latest_release(timeout: float = 6.0) -> ReleaseInfo:
-    """Последний опубликованный релиз (черновики и предрелизы GitHub не отдаёт в latest)."""
-    req = request.Request(RELEASES_API, headers={
-        "User-Agent": f"{USER_AGENT}/{__version__}",
-        "Accept": "application/vnd.github+json",
-    })
-    with request.urlopen(req, timeout=timeout) as resp:
-        data = json.load(resp)
-    return parse_release(data if isinstance(data, dict) else {})
+    """Последний опубликованный релиз: сначала GitHub API, при ошибке/лимите — через github.com без API."""
+    try:
+        req = request.Request(RELEASES_API, headers={
+            "User-Agent": f"{USER_AGENT}/{__version__}",
+            "Accept": "application/vnd.github+json",
+        })
+        with request.urlopen(req, timeout=timeout) as resp:
+            data = json.load(resp)
+        rel = parse_release(data if isinstance(data, dict) else {})
+        if not rel.tag:
+            raise ValueError("пустой ответ GitHub API")
+        return rel
+    except Exception as api_err:  # noqa: BLE001
+        try:
+            return _fetch_release_without_api(timeout)
+        except Exception:  # noqa: BLE001
+            raise api_err from None
 
 
 def check_for_update(current: str | None = None, timeout: float = 6.0) -> ReleaseInfo | None:

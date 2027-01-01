@@ -181,6 +181,15 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(rel.asset_for_update()["name"], "U2Control-0.0.2-win64.zip")
         self.assertIsNone(parse_release({"tag_name": "v0.0.3", "assets": []}).asset_for_update())
 
+    def test_fallback_helpers(self):
+        from u2control.updater import _extract_tag_from_url, _notes_from_page
+        self.assertEqual(_extract_tag_from_url("https://github.com/nixikon/u2control/releases/tag/v0.0.1"), "v0.0.1")
+        self.assertEqual(_extract_tag_from_url("https://github.com/nixikon/u2control/releases/tag/v0.0.2?x=1"), "v0.0.2")
+        self.assertIsNone(_extract_tag_from_url("https://github.com/nixikon/u2control/releases"))
+        page = '<html><head><meta property="og:description" content="Список &quot;изменений&quot; &amp; всё"/></head></html>'
+        self.assertEqual(_notes_from_page(page), 'Список "изменений" & всё')
+        self.assertEqual(_notes_from_page("<html></html>"), "")
+
     def test_extract_update_and_zip_slip(self):
         import tempfile
         import zipfile
