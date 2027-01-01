@@ -156,6 +156,60 @@ class MacroTests(unittest.TestCase):
             macros.encode_steps([{"ms": 10, "buttons": ["Menu"]}])
 
 
+class LightingTests(unittest.TestCase):
+    def test_mix_and_hsv(self):
+        from u2control import lighting
+        self.assertEqual(lighting.mix("#000000", "#ffffff", 0.5), "#808080")
+        self.assertEqual(lighting.mix("#ff0000", "#0000ff", 0.0), "#ff0000")
+        self.assertEqual(lighting.mix("#ff0000", "#0000ff", 1.0), "#0000ff")
+        self.assertTrue(lighting.HEX_RE.match(lighting.hsv_hex(0.33)))
+        self.assertEqual(lighting._rgb("#abc"), (0xaa, 0xbb, 0xcc))
+
+    def test_all_patterns_valid(self):
+        from u2control import lighting
+        for key, _title, _needs, _desc in lighting.CUSTOM_PATTERNS:
+            cols = lighting.custom_pattern(key, "#7c5cff", "#22d3ee", "#f472b6")
+            self.assertEqual(len(cols), 24, key)
+            self.assertTrue(all(lighting.HEX_RE.match(c) for c in cols), key)
+        solid = lighting.custom_pattern("solid", "#112233", "#445566", "#778899")
+        self.assertEqual(set(solid), {"#112233"})
+        rings = lighting.custom_pattern("rings", "#112233", "#445566", "#778899")
+        self.assertEqual(rings[:12], ["#112233"] * 12)
+        self.assertEqual(rings[12:], ["#445566"] * 12)
+        grad = lighting.custom_pattern("ring_grad", "#ff0000", "#0000ff", "#000000")
+        self.assertEqual((grad[0], grad[11]), ("#ff0000", "#0000ff"))
+        self.assertEqual(grad[:12], grad[12:])
+        span = lighting.custom_pattern("span_grad", "#ff0000", "#0000ff", "#000000")
+        self.assertEqual((span[0], span[23]), ("#ff0000", "#0000ff"))
+        rain = lighting.custom_pattern("rainbow", "", "", "")
+        self.assertEqual(len(set(rain)), 24)
+        rr = lighting.custom_pattern("rainbow_ring", "", "", "")
+        self.assertEqual(rr[:12], rr[12:])
+        self.assertEqual(len(set(rr[:12])), 12)
+        alt = lighting.custom_pattern("alternate", "#111111", "#222222", "")
+        self.assertEqual((alt[0], alt[1], alt[12], alt[13]), ("#111111", "#222222", "#222222", "#111111"))
+        halves = lighting.custom_pattern("halves", "#111111", "#222222", "")
+        self.assertEqual(halves[:6], ["#111111"] * 6)
+        self.assertEqual(halves[6:12], ["#222222"] * 6)
+        thirds = lighting.custom_pattern("thirds", "#111111", "#222222", "#333333")
+        self.assertEqual(thirds[:3], ["#111111", "#222222", "#333333"])
+        comet = lighting.custom_pattern("comet", "#ffffff", "", "")
+        self.assertEqual((comet[0], comet[18]), ("#ffffff", "#ffffff"))     # головы комет на обоих кольцах
+        self.assertEqual((comet[6], comet[11]), ("#05060a", "#05060a"))     # хвост в конце кольца
+        with self.assertRaises(KeyError):
+            lighting.custom_pattern("nope", "#000000", "#000000", "#000000")
+
+    def test_preset_lists(self):
+        from u2control import lighting
+        self.assertGreaterEqual(len(lighting.DYNAMIC_PRESETS), 12)
+        self.assertGreaterEqual(len(lighting.HOTWHEEL_PRESETS), 8)
+        for _title, c1, c2 in lighting.DYNAMIC_PRESETS:
+            self.assertTrue(lighting.HEX_RE.match(c1) and lighting.HEX_RE.match(c2))
+        for _title, c1, c2, spd in lighting.HOTWHEEL_PRESETS:
+            self.assertTrue(lighting.HEX_RE.match(c1) and lighting.HEX_RE.match(c2))
+            self.assertTrue(1 <= spd <= 15)
+
+
 class UpdaterTests(unittest.TestCase):
     def test_versions(self):
         from u2control.updater import display_version, is_newer, parse_version

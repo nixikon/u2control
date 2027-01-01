@@ -1,11 +1,15 @@
-"""Страница «Подсветка»: тема, цвета динамической/колеса и 24 отдельного цвета."""
+"""Страница «Подсветка»: тема, цвета динамической/колеса, 24 светодиода и готовые варианты (шаблоны и пресеты)."""
 from __future__ import annotations
+
+import math
 
 from PySide6.QtCore import QPointF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
 
+from ... import lighting
+from ... import settings as app_settings
 from ..gamepad_widget import GamepadWidget
 from ..labels import THEME_DESCRIPTIONS, THEME_LABELS, custom_led_colors, led_preview
 from ..theme import ACCENT, MUTED
@@ -63,6 +67,46 @@ def _effect_icon(theme: int, slot: dict) -> QIcon:
     return QIcon(pm)
 
 
+def _ring_icon(colors12: list[str], size: int = 26) -> QIcon:
+    """Иконка шаблона: 12 точек кольца, раскрашенных как светодиоды вокруг стика."""
+    pm = QPixmap(size * 2, size * 2)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(2.0 * size / 26.0, 2.0 * size / 26.0)
+    p.setPen(Qt.NoPen)
+    for k in range(12):
+        a = math.radians(-90 + k * 30)
+        p.setBrush(QColor(colors12[k] if k < len(colors12) else "#333a48"))
+        p.drawEllipse(QPointF(13 + 9.6 * math.cos(a), 13 + 9.6 * math.sin(a)), 2.7, 2.7)
+    p.end()
+    pm.setDevicePixelRatio(2.0)
+    return QIcon(pm)
+
+
+def _pair_icon(c1: str, c2: str, count: int = 4) -> QIcon:
+    """Иконка пары цветов: 4 точки-градиент (динамическая) или 6 точек по кругу (колесо)."""
+    size = 24
+    pm = QPixmap(size * 2, size * 2)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(2.0, 2.0)
+    p.setPen(Qt.NoPen)
+    for i in range(count):
+        col = lighting.mix(c1, c2, i / max(1, count - 1))
+        p.setBrush(QColor(col))
+        if count == 4:
+            x, y, r = [(6.5, 9.5, 3.6), (12, 6.5, 3.6), (17.5, 9.5, 3.6), (12, 17.5, 3.6)][i]
+        else:
+            a = math.radians(-90 + i * 360.0 / count)
+            x, y, r = 12 + 7.2 * math.cos(a), 12 + 7.2 * math.sin(a), 3.0
+        p.drawEllipse(QPointF(x, y), r, r)
+    p.end()
+    pm.setDevicePixelRatio(2.0)
+    return QIcon(pm)
+
+
 class SwatchButton(QPushButton):
     """Маленький образец цвета светодиода."""
 
@@ -87,10 +131,14 @@ class SwatchButton(QPushButton):
 
 class LedsPage(BasePage):
     def __init__(self, window):
-        super().__init__(window, "Подсветка",
-                         "Тема подсветки — общая для геймпада, цвета хранятся в выбранном профиле (переключается в шапке).")
         self.selected_led = 0
         self._loading = False
+        self.tpl_colors = dict(lighting.DEFAULT_TEMPLATE_COLORS)
+        saved = window.settings.get("led_templates")
+        if isinstance(saved, list) and len(saved) == 3 and all(isinstance(x, str) and lighting.HEX_RE.match(x) for x in saved):
+            self.tpl_colors = {"A": saved[0], "B": saved[1], "C": saved[2]}
+        super().__init__(window, "Подсветка",
+                         "Тема подсветки — общая для геймпада, цвета хранятся в выбранном профиле (переключается в шапке).")
 
     def build(self) -> None:
         row = QHBoxLayout()
@@ -216,6 +264,93 @@ class LedsPage(BasePage):
             self.stack.addWidget(w)
         colors_card.body.addWidget(self.stack)
         col.addWidget(colors_card)
+
+        # --- готовые варианты: шаблоны 24 LED, пары для динамической темы и колеса
+        presets = Card()
+        presets.add_title("Готовые варианты подсветки",
+                          "Шаблоны для колец вокруг стиков: нажмите вариант — цвета сразу запишутся в геймпад и включится нужная тема.")
+        pl = QLabel("ШАБЛОНЫ 24 СВЕТОДИОДОВ (ПОЛЬЗОВАТЕЛЬСКАЯ ТЕМА)")
+        pl.setObjectName("groupLabel")
+        presets.body.addWidget(pl)
+        trow = QHBoxLayout()
+        trow.setSpacing(6)
+        self.tpl_btns: dict[str, ColorButton] = {}
+        for key, caption in (("A", "Цвет A"), ("B", "Цвет B"), ("C", "Цвет C")):
+            box = QVBoxLayout()
+            box.setSpacing(3)
+            lab = QLabel(caption)
+            lab.setObjectName("hint")
+            lab.setAlignment(Qt.AlignCenter)
+            btn = ColorButton(self.tpl_colors[key])
+            btn.setMinimumWidth(96)
+            btn.colorChanged.connect(lambda c, k=key: self._tpl_color_changed(k, c))
+            self.tpl_btns[key] = btn
+            box.addWidget(lab)
+            box.addWidget(btn)
+            trow.addLayout(box)
+        trow.addStretch(1)
+        presets.body.addLayout(trow)
+        pg = QGridLayout()
+        pg.setHorizontalSpacing(6)
+        pg.setVerticalSpacing(6)
+        self.pattern_btns: dict[str, QPushButton] = {}
+        for i, (key, title, needs, desc) in enumerate(lighting.CUSTOM_PATTERNS):
+            b = QPushButton(" " + title)
+            b.setObjectName("funcChip")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIconSize(QSize(26, 26))
+            b.setMinimumHeight(36)
+            uses = (" Использует цвета: " + ", ".join(needs) + ".") if needs else ""
+            b.setToolTip(desc + uses)
+            b.clicked.connect(lambda _=False, k=key: self._apply_pattern(k))
+            self.pattern_btns[key] = b
+            pg.addWidget(b, i // 2, i % 2)
+        for c in range(2):
+            pg.setColumnStretch(c, 1)
+        presets.body.addLayout(pg)
+
+        presets.body.addWidget(divider())
+        dl = QLabel("ДИНАМИЧЕСКАЯ ТЕМА — 12 ПАР ЦВЕТОВ")
+        dl.setObjectName("groupLabel")
+        presets.body.addWidget(dl)
+        dg = QGridLayout()
+        dg.setHorizontalSpacing(6)
+        dg.setVerticalSpacing(6)
+        for i, (title, c1, c2) in enumerate(lighting.DYNAMIC_PRESETS):
+            b = QPushButton(" " + title)
+            b.setObjectName("funcChip")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIcon(_pair_icon(c1, c2, 4))
+            b.setIconSize(QSize(24, 24))
+            b.setToolTip(f"Динамическая: {c1} → {c2}")
+            b.clicked.connect(lambda _=False, a=c1, bg=c2: self._apply_dynamic(a, bg))
+            dg.addWidget(b, i // 4, i % 4)
+        for c in range(4):
+            dg.setColumnStretch(c, 1)
+        presets.body.addLayout(dg)
+
+        presets.body.addWidget(divider())
+        hl = QLabel("КОЛЕСО — 8 ВАРИАНТОВ СО СКОРОСТЬЮ")
+        hl.setObjectName("groupLabel")
+        presets.body.addWidget(hl)
+        hg = QGridLayout()
+        hg.setHorizontalSpacing(6)
+        hg.setVerticalSpacing(6)
+        for i, (title, c1, c2, spd) in enumerate(lighting.HOTWHEEL_PRESETS):
+            b = QPushButton(f" {title} · {spd}")
+            b.setObjectName("funcChip")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIcon(_pair_icon(c1, c2, 6))
+            b.setIconSize(QSize(24, 24))
+            b.setToolTip(f"Колесо: {c1} / {c2}, скорость {spd}")
+            b.clicked.connect(lambda _=False, a=c1, bg=c2, s=spd: self._apply_hotwheel(a, bg, s))
+            hg.addWidget(b, i // 4, i % 4)
+        for c in range(4):
+            hg.setColumnStretch(c, 1)
+        presets.body.addLayout(hg)
+        presets.body.addWidget(hint("Цвета A, B и C можно менять — иконки шаблонов обновятся сразу. "
+                                    "Для точечной настройки отдельных светодиодов используйте сетку в карточке «Цвета»."))
+        col.addWidget(presets)
         col.addStretch(1)
         row.addLayout(col, 4)
         self.body.addLayout(row)
@@ -227,6 +362,7 @@ class LedsPage(BasePage):
         self.hot_bg.colorChanged.connect(lambda c: self._set_color("led_hotwheel", "bg_color", c, 3))
         self.custom_color.colorChanged.connect(self._set_custom_color)
         self.hot_speed.valueChanged.connect(self._set_speed)
+        self._refresh_pattern_icons()
 
     # ------------------------------------------------------------ действия
     def _theme_clicked(self, value: int) -> None:
@@ -256,6 +392,43 @@ class LedsPage(BasePage):
         idx = self.selected_led
         self.edit_section("led_single", lambda s: s["led_single"]["colors"].__setitem__(idx, color))
         self._ensure_theme(4)
+
+    # ------------------------------------------------------------ готовые варианты
+    def _tpl_color_changed(self, key: str, color: str) -> None:
+        self.tpl_colors[key] = color
+        self.window.settings["led_templates"] = [self.tpl_colors["A"], self.tpl_colors["B"], self.tpl_colors["C"]]
+        app_settings.save_settings(self.window.settings)
+        self._refresh_pattern_icons()
+
+    def _refresh_pattern_icons(self) -> None:
+        for key, _title, _needs, _desc in lighting.CUSTOM_PATTERNS:
+            try:
+                cols = lighting.custom_pattern(key, self.tpl_colors["A"], self.tpl_colors["B"], self.tpl_colors["C"])
+            except (KeyError, ValueError):
+                cols = ["#222630"] * 24
+            self.pattern_btns[key].setIcon(_ring_icon(cols[:12]))
+
+    def _apply_pattern(self, key: str) -> None:
+        if self._loading or self.doc is None:
+            return
+        try:
+            cols = lighting.custom_pattern(key, self.tpl_colors["A"], self.tpl_colors["B"], self.tpl_colors["C"])
+        except (KeyError, ValueError):
+            return
+        self.edit_section("led_single", lambda s: s["led_single"].__setitem__("colors", list(cols)))
+        self._ensure_theme(4)
+
+    def _apply_dynamic(self, color: str, bg: str) -> None:
+        if self._loading or self.doc is None:
+            return
+        self.edit_section("led_dynamic", lambda s: s["led_dynamic"].update(color=color, bg_color=bg))
+        self._ensure_theme(2)
+
+    def _apply_hotwheel(self, color: str, bg: str, speed: int) -> None:
+        if self._loading or self.doc is None:
+            return
+        self.edit_section("led_hotwheel", lambda s: s["led_hotwheel"].update(color=color, bg_color=bg, speed=speed))
+        self._ensure_theme(3)
 
     def _select_led(self, idx: int, from_swatch: bool = False) -> None:
         if self._loading:
@@ -335,6 +508,7 @@ class LedsPage(BasePage):
         finally:
             self._loading = False
         self._update_selected_led()
+        self._refresh_pattern_icons()
 
     def on_show(self) -> None:
         self.pad.selected_led = self.selected_led if self.window.theme_value == 4 else None

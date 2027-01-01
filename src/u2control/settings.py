@@ -11,6 +11,7 @@ DEFAULTS = {
     "minimize_to_tray": True,
     "start_minimized": False,
     "check_updates": True,
+    "led_templates": ["#7c5cff", "#22d3ee", "#f472b6"],
     "window_w": 1220,
     "window_h": 800,
 }
