@@ -201,25 +201,32 @@ class LightingTests(unittest.TestCase):
 
     def test_effect_list_and_normalize(self):
         from u2control import lighting
-        self.assertGreaterEqual(len(lighting.EFFECTS), 9)
+        self.assertEqual(set(lighting.EFFECT_KEYS), {"breathe", "wave", "rainbow", "pulse", "candle"})
         keys = [k for k, _t, _d in lighting.EFFECTS]
         self.assertEqual(len(keys), len(set(keys)))
         for key, title, desc in lighting.EFFECTS:
             self.assertTrue(key and title and desc)
         self.assertEqual(lighting.normalize_effect(None), lighting.DEFAULT_EFFECT)
+        self.assertIsNot(lighting.normalize_effect(None)["rainbow_colors"], lighting.DEFAULT_EFFECT["rainbow_colors"])
+        self.assertEqual(len(lighting.DEFAULT_EFFECT["rainbow_colors"]), 5)
         cfg = lighting.normalize_effect({
             "effect": "wave", "left_main": "#FF0000", "left_alt": "bad", "right_main": "#00ff00",
             "right_alt": "#0000FF", "speed": 99, "brightness": 1, "enabled": True, "slot": 2,
+            "rainbow_colors": ["#FF0000", "bad", "#00ff00"],
         })
         self.assertEqual(cfg["effect"], "wave")
         self.assertEqual(cfg["left_main"], "#ff0000")
         self.assertEqual(cfg["left_alt"], lighting.DEFAULT_EFFECT["left_alt"])
         self.assertEqual(cfg["right_alt"], "#0000ff")
+        self.assertEqual(cfg["rainbow_colors"], [
+            "#ff0000", lighting.DEFAULT_RAINBOW_COLORS[1], "#00ff00",
+            lighting.DEFAULT_RAINBOW_COLORS[3], lighting.DEFAULT_RAINBOW_COLORS[4],
+        ])
         self.assertEqual(cfg["speed"], 15)
         self.assertEqual(cfg["brightness"], 5)
         self.assertTrue(cfg["enabled"])
         self.assertEqual(cfg["slot"], 2)
-        bad = lighting.normalize_effect({"effect": "nope", "speed": "x", "brightness": None, "slot": 9})
+        bad = lighting.normalize_effect({"effect": "fade", "speed": "x", "brightness": None, "slot": 9})
         self.assertEqual(bad["effect"], lighting.DEFAULT_EFFECT["effect"])
         self.assertEqual(bad["speed"], lighting.DEFAULT_EFFECT["speed"])
         self.assertEqual(bad["brightness"], lighting.DEFAULT_EFFECT["brightness"])
@@ -241,29 +248,47 @@ class LightingTests(unittest.TestCase):
                 self.assertTrue(all(lighting.HEX_RE.match(c) for c in cols), key)
                 frames.append(tuple(cols))
             self.assertGreaterEqual(len(set(frames)), 2, f"эффект {key} не меняется со временем")
-            # цвета левого и правого кольца независимы
+            # цвета левого и правого кольца различаются
             self.assertNotEqual(frames[1][:12], frames[1][12:], f"эффект {key}: кольца должны отличаться цветами")
         # «Дыхание» использует основной цвет каждого кольца
         breathe = lighting.render_effect("breathe", 0.5, cfg)
         self.assertEqual(breathe[:12], ["#ff0000"] * 12)
         self.assertEqual(breathe[12:], ["#0000ff"] * 12)
-        # «Плавный перелив»: фаза 0 — основные цвета, фаза 0.5 — вторые
-        fade0 = lighting.render_effect("fade", 0.0, cfg)
-        self.assertEqual(fade0[:12], ["#ff0000"] * 12)
-        self.assertEqual(fade0[12:], ["#0000ff"] * 12)
-        fade_half = lighting.render_effect("fade", 0.5, cfg)
-        self.assertEqual(fade_half[:12], ["#00ff00"] * 12)
-        self.assertEqual(fade_half[12:], ["#00ffff"] * 12)
+        # «Пульс»: фаза 0 — вторые цвета, фаза 0.08 (пик) — основные
+        pulse0 = lighting.render_effect("pulse", 0.0, cfg)
+        self.assertEqual(pulse0[:12], ["#00ff00"] * 12)
+        self.assertEqual(pulse0[12:], ["#00ffff"] * 12)
+        pulse_peak = lighting.render_effect("pulse", 0.08, cfg)
+        self.assertEqual(pulse_peak[:12], ["#ff0000"] * 12)
+        self.assertEqual(pulse_peak[12:], ["#0000ff"] * 12)
         # яркость 50% затемняет вдвое
         dim = lighting.normalize_effect({**cfg, "brightness": 50})
-        blink = lighting.render_effect("blink", 0.25, dim)
-        self.assertEqual(blink[:12], ["#800000"] * 12)
-        self.assertEqual(blink[12:], ["#000080"] * 12)
+        pulse_dim = lighting.render_effect("pulse", 0.08, dim)
+        self.assertEqual(pulse_dim[:12], ["#800000"] * 12)
+        self.assertEqual(pulse_dim[12:], ["#000080"] * 12)
+        # «Радуга» строится из настраиваемых цветов палитры
+        red = lighting.normalize_effect({**cfg, "rainbow_colors": ["#ff0000"] * 5})
+        blue = lighting.normalize_effect({**cfg, "rainbow_colors": ["#0000ff"] * 5})
+        self.assertEqual(lighting.render_effect("rainbow", 0.3, red), ["#ff0000"] * 24)
+        self.assertEqual(lighting.render_effect("rainbow", 0.3, blue), ["#0000ff"] * 24)
+        palette_cfg = lighting.normalize_effect({
+            **cfg, "rainbow_colors": ["#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff"],
+        })
+        rb = lighting.render_effect("rainbow", 0.0, palette_cfg)
+        self.assertEqual(rb[0], "#000000")            # первый LED левого кольца — первый цвет палитры
+        self.assertNotEqual(rb[:12], rb[12:])         # правое кольцо со сдвигом
+        self.assertNotEqual(lighting.render_effect("rainbow", 0.2, palette_cfg)[:12],
+                            lighting.render_effect("rainbow", 0.0, palette_cfg)[:12])
+        rb_dim = lighting.render_effect("rainbow", 0.0, {**palette_cfg, "brightness": 50})
+        self.assertEqual(max(int(c[k:k + 2], 16) for c in rb_dim for k in (1, 3, 5)), 128)
         # частота растёт со скоростью
         rates = [lighting.effect_rate(v) for v in range(1, 16)]
         self.assertTrue(all(b > a for a, b in zip(rates, rates[1:])))
         with self.assertRaises(KeyError):
             lighting.render_effect("nope", 0.0, cfg)
+        for removed in ("fade", "chase", "blink", "alternate"):
+            with self.assertRaises(KeyError):
+                lighting.render_effect(removed, 0.0, cfg)
 
     def test_encode_led_colors(self):
         from u2control.device import encode_led_colors

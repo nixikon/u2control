@@ -210,6 +210,7 @@ class LedsPage(BasePage):
         self._refresh_effect_icons()
         self._refresh_mode_icons()
         self._update_effect_desc()
+        self._sync_effect_color_widgets()
 
     def _build_off_page(self) -> QWidget:
         p = QWidget()
@@ -366,9 +367,14 @@ class LedsPage(BasePage):
         lay.addWidget(self.effect_desc)
 
         lay.addWidget(divider())
+        # --- цвета колец: для «Дыхания», «Волны», «Пульса» и «Мерцания»
+        self.ring_colors_widget = QWidget()
+        rc = QVBoxLayout(self.ring_colors_widget)
+        rc.setContentsMargins(0, 0, 0, 0)
+        rc.setSpacing(8)
         gc = QLabel("ЦВЕТА КОЛЕЦ — ДЛЯ КАЖДОГО СТИКА СВОИ")
         gc.setObjectName("groupLabel")
-        lay.addWidget(gc)
+        rc.addWidget(gc)
         cg = QGridLayout()
         cg.setHorizontalSpacing(14)
         cg.setVerticalSpacing(6)
@@ -393,10 +399,43 @@ class LedsPage(BasePage):
                 box.addStretch(1)
                 box.addWidget(btn)
                 cg.addLayout(box, r, c)
-        lay.addLayout(cg)
-        lay.addWidget(hint("У левого и правого кольца свои основной и второй цвета. Второй цвет — второй цвет перехода или "
-                           "фона; чёрный (#000000) даёт затухание в темноту. В «Дыхании» используется основной цвет, "
-                           "в «Радуге» — его оттенок."))
+        rc.addLayout(cg)
+        rc.addWidget(hint("У левого и правого кольца свои основной и второй цвета. Второй цвет — второй цвет перехода или "
+                          "фона; чёрный (#000000) даёт затухание в темноту. В «Дыхании» используется основной цвет."))
+        lay.addWidget(self.ring_colors_widget)
+
+        # --- цвета радуги: для эффекта «Радуга»
+        self.rainbow_colors_widget = QWidget()
+        rw = QVBoxLayout(self.rainbow_colors_widget)
+        rw.setContentsMargins(0, 0, 0, 0)
+        rw.setSpacing(8)
+        gr = QLabel("ЦВЕТА РАДУГИ")
+        gr.setObjectName("groupLabel")
+        rw.addWidget(gr)
+        rg = QGridLayout()
+        rg.setHorizontalSpacing(6)
+        rg.setVerticalSpacing(4)
+        self.rainbow_btns: list[ColorButton] = []
+        for i in range(len(lighting.DEFAULT_RAINBOW_COLORS)):
+            box = QVBoxLayout()
+            box.setSpacing(3)
+            lab = QLabel(f"Цвет {i + 1}")
+            lab.setObjectName("hint")
+            lab.setAlignment(Qt.AlignCenter)
+            btn = ColorButton(self.effect_cfg["rainbow_colors"][i])
+            btn.setMinimumWidth(76)
+            btn.setToolTip(f"Цвет радуги №{i + 1}")
+            btn.colorChanged.connect(lambda col, idx=i: self._rainbow_color_changed(idx, col))
+            self.rainbow_btns.append(btn)
+            box.addWidget(lab)
+            box.addWidget(btn)
+            rg.addLayout(box, 0, i)
+        for i in range(len(lighting.DEFAULT_RAINBOW_COLORS)):
+            rg.setColumnStretch(i, 1)
+        rw.addLayout(rg)
+        rw.addWidget(hint("Радуга плавно переходит между этими цветами по кольцу и вращается — цвета можно менять, "
+                          "она обновится сразу. Правое кольцо идёт со сдвигом на пол-палитры."))
+        lay.addWidget(self.rainbow_colors_widget)
 
         lay.addWidget(divider())
         gs = QLabel("СКОРОСТЬ И ЯРКОСТЬ")
@@ -543,6 +582,26 @@ class LedsPage(BasePage):
         if self.effect_enabled:
             self._send_effect(activate=False)
             self.refresh()
+
+    def _rainbow_color_changed(self, idx: int, color: str) -> None:
+        if self._loading:
+            return
+        colors = list(self.effect_cfg.get("rainbow_colors") or lighting.DEFAULT_RAINBOW_COLORS)
+        if not 0 <= idx < len(colors):
+            return
+        colors[idx] = color
+        self.effect_cfg = lighting.normalize_effect({**self.effect_cfg, "rainbow_colors": colors})
+        self._refresh_effect_icons()
+        self._save_effect_now()
+        if self.effect_enabled:
+            self._send_effect(activate=False)
+        self.refresh()
+
+    def _sync_effect_color_widgets(self) -> None:
+        """Показать цвета колец или палитру радуги в зависимости от выбранного эффекта."""
+        is_rainbow = self.effect_cfg.get("effect") == "rainbow"
+        self.ring_colors_widget.setVisible(not is_rainbow)
+        self.rainbow_colors_widget.setVisible(is_rainbow)
 
     def _effect_speed_changed(self, value) -> None:
         if self._loading:
@@ -809,6 +868,9 @@ class LedsPage(BasePage):
             self._update_effect_desc()
             for key, btn in self.color_btns.items():
                 btn.setColor(self.effect_cfg[key])
+            for i, btn in enumerate(self.rainbow_btns):
+                btn.setColor(self.effect_cfg["rainbow_colors"][i])
+            self._sync_effect_color_widgets()
             self.effect_speed.setValue(int(self.effect_cfg["speed"]))
             self.effect_brightness.setValue(int(self.effect_cfg["brightness"]))
             if legacy:
