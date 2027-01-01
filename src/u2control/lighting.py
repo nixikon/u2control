@@ -1,12 +1,13 @@
-"""Готовые варианты подсветки колец стиков.
+"""Подсветка колец стиков: статические шаблоны и программные эффекты-анимации.
 
-Геймпад поддерживает темы: динамическая (2), колесо (3), пользовательская (4, статические
-цвета 24 светодиодов), выключена (5). Здесь собраны пресеты, которые приложение применяет
-через эти темы:
+Геймпад поддерживает темы: динамическая (2), колесо (3), пользовательская (4, 24 светодиода),
+выключена (5). Здесь собраны:
   * статическая (тема 4) — 24 светодиода (по 12 вокруг каждого стика) раскрашиваются
     шаблонами: сплошной цвет, градиенты, радуга, волна, шахматка, секторы, комета и др.;
-  * динамическая (темы 2 «перелив» и 3 «колесо») — 12 готовых пар цветов, которые
-    пользователь может менять.
+  * динамическая — эффекты-анимации как на клавиатурах (дыхание, плавный перелив, волна,
+    радуга, бегущий огонёк, пульс, мерцание, мигание, перемигивание). Кадры считаются здесь
+    (``render_effect``), а приложение потоком пишет 24 цвета в RAM геймпада (тема 4) — флеш
+    при этом не изнашивается. У левого и правого кольца свои основной и второй цвета.
 
 Индексация светодиодов: 0..11 — левое кольцо (по часовой стрелке от верха),
 12..23 — правое кольцо.
@@ -14,6 +15,7 @@
 from __future__ import annotations
 
 import colorsys
+import math
 import re
 
 HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -189,19 +191,144 @@ def fill_scope_colors(color: str, existing: list[str], scope: str) -> list[str]:
     return [color] * 24
 
 
-# --------------------------------------------------------------------------- динамическая тема: пресеты пар цветов
-# Используются и для «перелива» (тема 2), и для «колеса» (тема 3); цвета можно менять в интерфейсе.
-DYNAMIC_PRESETS: list[tuple[str, str, str]] = [
-    ("Неон", "#7c5cff", "#22d3ee"),
-    ("Закат", "#ff7a59", "#7c3aed"),
-    ("Океан", "#38bdf8", "#1d4ed8"),
-    ("Лес", "#4ade80", "#065f46"),
-    ("Огонь", "#ffb020", "#dc2626"),
-    ("Лёд", "#e0f2fe", "#60a5fa"),
-    ("Кислота", "#a3e635", "#c026d3"),
-    ("Роза", "#ff8fb3", "#8b5cf6"),
-    ("Золото", "#fde047", "#b45309"),
-    ("Космос", "#c084fc", "#312e81"),
-    ("Мята", "#5eead4", "#0d9488"),
-    ("Ретро", "#f472b6", "#38bdf8"),
+# --------------------------------------------------------------------------- эффекты-анимации (программные)
+# (ключ, название, описание) — показываются на странице «Подсветка» в режиме «Динамическая».
+EFFECTS: list[tuple[str, str, str]] = [
+    ("breathe", "Дыхание", "Плавное затухание и разгорание основного цвета — как дыхание. У каждого кольца свой цвет."),
+    ("fade", "Плавный перелив", "Плавный переход основного цвета во второй и обратно. У каждого кольца своя пара цветов."),
+    ("wave", "Волна", "По кольцу бежит плавная волна: яркий гребень основного цвета на фоне второго."),
+    ("rainbow", "Радуга", "Радуга вращается по кольцу; каждый стик стартует от оттенка своего основного цвета."),
+    ("chase", "Бегущий огонёк", "Яркий огонёк с затухающим хвостом бегает по кольцу на фоне второго цвета."),
+    ("pulse", "Пульс", "Короткая яркая вспышка основного цвета с плавным затуханием во второй."),
+    ("candle", "Мерцание", "Тёплое случайное мерцание, как пламя свечи: от второго цвета к основному."),
+    ("blink", "Мигание", "Ритмичное включение и выключение между основным и вторым цветом."),
+    ("alternate", "Перемигивание", "Левое и правое кольца по очереди разгораются и гаснут — у каждого свой цвет."),
 ]
+EFFECT_KEYS = {key for key, _title, _desc in EFFECTS}
+EFFECT_TITLES = {key: title for key, title, _desc in EFFECTS}
+
+# Настройки эффекта по умолчанию (хранятся в settings.json в ключе "led_effect").
+DEFAULT_EFFECT: dict = {
+    "enabled": False,
+    "effect": "breathe",
+    "left_main": "#7c5cff",
+    "left_alt": "#22d3ee",
+    "right_main": "#ff5ea8",
+    "right_alt": "#ffb020",
+    "speed": 6,
+    "brightness": 100,
+    "slot": 0,
+}
+
+
+def normalize_effect(raw: dict | None) -> dict:
+    """Проверить и дополнить настройки эффекта значениями по умолчанию."""
+    cfg = dict(DEFAULT_EFFECT)
+    if not isinstance(raw, dict):
+        return cfg
+    if raw.get("effect") in EFFECT_KEYS:
+        cfg["effect"] = raw["effect"]
+    for key in ("left_main", "left_alt", "right_main", "right_alt"):
+        val = raw.get(key)
+        if isinstance(val, str) and HEX_RE.match(val):
+            cfg[key] = val.lower()
+    for key, lo, hi in (("speed", 1, 15), ("brightness", 5, 100)):
+        try:
+            val = int(raw.get(key))
+        except (TypeError, ValueError):
+            val = cfg[key]
+        cfg[key] = max(lo, min(hi, val))
+    slot = raw.get("slot")
+    if isinstance(slot, int) and slot in (0, 1, 2):
+        cfg["slot"] = slot
+    cfg["enabled"] = bool(raw.get("enabled", False))
+    return cfg
+
+
+def effect_rate(speed: int | float) -> float:
+    """Частота полного цикла эффекта, Гц: скорость 1..15 -> ~0.14..0.98 Гц."""
+    speed = max(1.0, min(15.0, float(speed)))
+    return 0.08 + 0.06 * speed
+
+
+def _scale(rgb: tuple[float, float, float], k: float) -> tuple[float, float, float]:
+    return rgb[0] * k, rgb[1] * k, rgb[2] * k
+
+
+def _mix_rgb(a: tuple[float, float, float], b: tuple[float, float, float], k: float) -> tuple[float, float, float]:
+    k = max(0.0, min(1.0, k))
+    return a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k
+
+
+def _hue_of(rgb: tuple[int, int, int]) -> float:
+    return colorsys.rgb_to_hsv(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)[0]
+
+
+def render_effect(effect: str, phase: float, cfg: dict) -> list[str]:
+    """24 цвета кадра эффекта ``effect`` для фазы ``phase`` (0..1 — один полный цикл).
+
+    У левого и правого кольца независимые пары цветов (основной / второй).
+    """
+    if effect not in EFFECT_KEYS:
+        raise KeyError(f"неизвестный эффект подсветки: {effect}")
+    cfg = normalize_effect(cfg)
+    p = float(phase) % 1.0
+    bright = cfg["brightness"] / 100.0
+    two_pi = 2.0 * math.pi
+    out: list[str] = []
+    rings = (
+        (True, _rgb(cfg["left_main"]), _rgb(cfg["left_alt"])),
+        (False, _rgb(cfg["right_main"]), _rgb(cfg["right_alt"])),
+    )
+    for left, main, alt in rings:
+        for i in range(12):
+            u = i / 12.0
+            if effect == "breathe":
+                env = (0.5 - 0.5 * math.cos(two_pi * p)) ** 1.3
+                rgb = _scale(main, env * bright)
+            elif effect == "fade":
+                k = 0.5 - 0.5 * math.cos(two_pi * p)
+                rgb = _scale(_mix_rgb(main, alt, k), bright)
+            elif effect == "wave":
+                k = (0.5 + 0.5 * math.sin(two_pi * (u - p))) ** 2.2
+                rgb = _scale(_mix_rgb(alt, main, k), bright)
+            elif effect == "rainbow":
+                hue = (_hue_of(main) + u + p) % 1.0
+                r, g, b = colorsys.hsv_to_rgb(hue, 1.0, 1.0)
+                rgb = _scale((r * 255.0, g * 255.0, b * 255.0), bright)
+            elif effect == "chase":
+                head = (p * 12.0) % 12.0
+                dist = (head - i) % 12.0
+                k = math.exp(-dist * 0.55)
+                rgb = _scale(_mix_rgb(alt, main, k), bright)
+            elif effect == "pulse":
+                attack = 0.08
+                k = (p / attack) if p < attack else math.exp(-(p - attack) * 4.2)
+                rgb = _scale(_mix_rgb(alt, main, k), bright)
+            elif effect == "candle":
+                seed = i + (0 if left else 17)
+                s1 = math.sin(seed * 12.9898) * 43758.5453
+                s2 = math.sin(seed * 78.233 + 1.7) * 12345.678
+                f1, f2 = s1 - math.floor(s1), s2 - math.floor(s2)
+                k = (0.58 + 0.22 * math.sin(two_pi * (p * 3.0 + f1))
+                     + 0.12 * math.sin(two_pi * (p * 7.0 + f2))
+                     + 0.08 * math.sin(two_pi * (p * 13.0 + f1 + f2)))
+                rgb = _scale(_mix_rgb(alt, main, max(0.0, min(1.0, k))), bright)
+            elif effect == "blink":
+                edge = 0.05
+                if p < edge:
+                    k = p / edge
+                elif p < 0.5:
+                    k = 1.0
+                elif p < 0.5 + edge:
+                    k = 1.0 - (p - 0.5) / edge
+                else:
+                    k = 0.0
+                rgb = _scale(_mix_rgb(alt, main, k), bright)
+            else:  # alternate
+                k = 0.5 - 0.5 * math.cos(two_pi * p)
+                if not left:
+                    k = 1.0 - k
+                rgb = _scale(_mix_rgb(alt, main, k), bright)
+            out.append(_hex(*rgb))
+    return out

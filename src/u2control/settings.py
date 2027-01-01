@@ -1,24 +1,26 @@
 """Настройки приложения (settings.json) и автозапуск."""
 from __future__ import annotations
 
+import copy
 import json
 import sys
 from pathlib import Path
 
-from . import paths
+from . import lighting, paths
 
 DEFAULTS = {
     "minimize_to_tray": True,
     "start_minimized": False,
     "check_updates": True,
     "led_templates": ["#7c5cff", "#22d3ee", "#f472b6"],
+    "led_effect": dict(lighting.DEFAULT_EFFECT),
     "window_w": 1220,
     "window_h": 800,
 }
 
 
 def load_settings() -> dict:
-    data = dict(DEFAULTS)
+    data = copy.deepcopy(DEFAULTS)
     try:
         raw = json.loads(paths.settings_file().read_text(encoding="utf-8"))
         if isinstance(raw, dict):

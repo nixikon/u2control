@@ -5,7 +5,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
-from ... import config
+from ... import config, lighting
 from ...live import infer_extra_active
 from ..icons import icon as nav_icon
 from ..gamepad_widget import GamepadWidget
@@ -187,7 +187,14 @@ class HomePage(BasePage):
                 led_slot, _ = self.window.slot_data()
             self._set_state_value(5, active_txt)
             theme = self.window.theme_value
-            self._set_state_value(6, THEME_LABELS.get(theme, "—"))
+            theme_text = THEME_LABELS.get(theme, "—")
+            if theme == 4:
+                leds_page = self.window.pages.get("leds")
+                if leds_page is not None and getattr(leds_page, "effect_enabled", False):
+                    title = lighting.EFFECT_TITLES.get(leds_page.effect_cfg.get("effect"), "")
+                    if title:
+                        theme_text = f"Эффект «{title}»"
+            self._set_state_value(6, theme_text)
             self._set_state_value(7, MODE_LABELS.get(self.doc.get("gamepad_mode"), str(self.doc.get("gamepad_mode"))))
             self.pad.set_led_colors(led_preview(led_slot, theme))
             self.pad.lilac = (st.get("edition") == 3)

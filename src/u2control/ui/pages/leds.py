@@ -2,16 +2,20 @@
 
 * Выключена (тема геймпада 5) — кольца не светятся.
 * Статическая (тема 4) — 24 светодиода (по 12 вокруг каждого стика) своим цветом:
-  готовые шаблоны с настраиваемыми цветами A/B/C и точечная правка каждого светодиода.
-* Динамическая (темы 2 «перелив» и 3 «колесо») — пресеты пар цветов, в которых можно
-  менять оба цвета, выбор типа эффекта и скорости вращения для «колеса».
+  готовые шаблоны с настраиваемыми цветами A/B/C, заливка и точечная правка; можно
+  применять шаблон к обоим кольцам, только к левому или только к правому.
+* Динамическая — программные эффекты-анимации как на клавиатурах (дыхание, плавный
+  перелив, волна, радуга, бегущий огонёк, пульс, мерцание, мигание, перемигивание).
+  У левого и правого кольца свои основной и второй цвета, скорость и яркость общие.
+  Кадры эффекта пишутся в RAM геймпада (тема 4) без износа флеша, пока программа
+  запущена; флеш хранит статические цвета профиля.
 """
 from __future__ import annotations
 
 import math
 import time
 
-from PySide6.QtCore import QPointF, QSize, Qt
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
@@ -19,8 +23,8 @@ from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QGridLayout, QHBoxLay
 from ... import lighting
 from ... import settings as app_settings
 from ..gamepad_widget import GamepadWidget
-from ..labels import custom_led_colors
-from ..theme import MUTED, YELLOW
+from ..labels import custom_led_colors, led_preview
+from ..theme import YELLOW
 from ..widgets import Card, ColorButton, SliderRow, divider, hint
 from .base import BasePage
 
@@ -32,7 +36,7 @@ MODES = [
 MODE_HINTS = {
     "off": "Кольца вокруг стиков не светятся.",
     "static": "24 светодиода светятся выбранными цветами: готовые шаблоны и своя раскраска каждого светодиода.",
-    "dynamic": "Цвета переливаются между собой или вращаются по кольцу: выбирайте пресеты и меняйте их цвета.",
+    "dynamic": "Эффекты-анимации как на клавиатурах: у левого и правого кольца свои цвета, скорость и яркость.",
 }
 MODE_TO_THEME = {"off": 5, "static": 4}
 
@@ -70,7 +74,7 @@ def _mode_icon(mode: str, tpl: dict) -> QIcon:
 
 
 def _ring_icon(colors12: list[str], size: int = 26) -> QIcon:
-    """Иконка шаблона: 12 точек кольца, раскрашенных как светодиоды вокруг стика."""
+    """Иконка: 12 точек кольца, раскрашенных как светодиоды вокруг стика."""
     pm = QPixmap(size * 2, size * 2)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -81,29 +85,6 @@ def _ring_icon(colors12: list[str], size: int = 26) -> QIcon:
         a = math.radians(-90 + k * 30)
         p.setBrush(QColor(colors12[k] if k < len(colors12) else "#333a48"))
         p.drawEllipse(QPointF(13 + 9.6 * math.cos(a), 13 + 9.6 * math.sin(a)), 2.7, 2.7)
-    p.end()
-    pm.setDevicePixelRatio(2.0)
-    return QIcon(pm)
-
-
-def _pair_icon(c1: str, c2: str, count: int = 4) -> QIcon:
-    """Иконка пары цветов: 4 точки-градиент (перелив) или 6 точек по кругу (колесо)."""
-    size = 24
-    pm = QPixmap(size * 2, size * 2)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.scale(2.0, 2.0)
-    p.setPen(Qt.NoPen)
-    for i in range(count):
-        col = lighting.mix(c1, c2, i / max(1, count - 1))
-        p.setBrush(QColor(col))
-        if count == 4:
-            x, y, r = [(6.5, 9.5, 3.6), (12, 6.5, 3.6), (17.5, 9.5, 3.6), (12, 17.5, 3.6)][i]
-        else:
-            a = math.radians(-90 + i * 360.0 / count)
-            x, y, r = 12 + 7.2 * math.cos(a), 12 + 7.2 * math.sin(a), 3.0
-        p.drawEllipse(QPointF(x, y), r, r)
     p.end()
     pm.setDevicePixelRatio(2.0)
     return QIcon(pm)
@@ -132,9 +113,6 @@ class LedsPage(BasePage):
     def __init__(self, window):
         self.selected_led = 0
         self._loading = False
-        self.mode = "off"              # off | static | dynamic
-        self.dyn_kind = 2              # 2 — перелив двух цветов, 3 — колесо
-        self.dyn_a, self.dyn_b = "#7c5cff", "#22d3ee"
         self._pending_theme: int | None = None
         self._pending_since = 0.0
         self.scope = "both"            # куда применять шаблоны/заливку: both | left | right
@@ -142,9 +120,21 @@ class LedsPage(BasePage):
         saved = window.settings.get("led_templates")
         if isinstance(saved, list) and len(saved) == 3 and all(isinstance(x, str) and lighting.HEX_RE.match(x) for x in saved):
             self.tpl_colors = {"A": saved[0], "B": saved[1], "C": saved[2]}
+        self.effect_cfg = lighting.normalize_effect(window.settings.get("led_effect"))
+        self.effect_enabled = bool(self.effect_cfg.get("enabled"))
+        self.mode = "dynamic" if self.effect_enabled else "off"
+        self._preview_phase = 0.0
+        self._preview_last: float | None = None
         super().__init__(window, "Подсветка",
-                         "Три режима подсветки колец вокруг стиков: выключена, статическая и динамическая. "
-                         "Цвета хранятся в выбранном профиле (переключается в шапке).")
+                         "Три режима: выключена, статическая (цвета и шаблоны для каждого кольца) и динамическая "
+                         "(эффекты-анимации с отдельными цветами левого и правого кольца).")
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setInterval(50)
+        self._preview_timer.timeout.connect(self._preview_tick)
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(300)
+        self._save_timer.timeout.connect(self._save_effect_now)
 
     # ------------------------------------------------------------ построение
     def build(self) -> None:
@@ -217,7 +207,9 @@ class LedsPage(BasePage):
         self.body.addStretch(1)
 
         self._refresh_pattern_icons()
-        self._sync_kind_buttons()
+        self._refresh_effect_icons()
+        self._refresh_mode_icons()
+        self._update_effect_desc()
 
     def _build_off_page(self) -> QWidget:
         p = QWidget()
@@ -341,70 +333,86 @@ class LedsPage(BasePage):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
-        gl = QLabel("ТИП ДИНАМИКИ")
+        self.hardware_note = QLabel("")
+        self.hardware_note.setWordWrap(True)
+        self.hardware_note.setStyleSheet(
+            f"color: {YELLOW}; background: rgba(251,191,36,0.09); border: 1px solid rgba(251,191,36,0.35);"
+            "border-radius: 9px; padding: 8px 10px; font-size: 9pt;")
+        self.hardware_note.hide()
+        lay.addWidget(self.hardware_note)
+
+        gl = QLabel("ЭФФЕКТ АНИМАЦИИ")
         gl.setObjectName("groupLabel")
         lay.addWidget(gl)
-        krow = QHBoxLayout()
-        krow.setSpacing(6)
-        self.kind_buttons: dict[int, QPushButton] = {}
-        for kind, text, tip in ((2, "Перелив двух цветов", "Цвета плавно переливаются между собой (динамическая тема геймпада)."),
-                                (3, "Колесо (вращение)", "Цвета сменяются по кругу вокруг стиков; скорость регулируется.")):
-            b = QPushButton(text)
+        eg = QGridLayout()
+        eg.setHorizontalSpacing(6)
+        eg.setVerticalSpacing(6)
+        self.effect_btns: dict[str, QPushButton] = {}
+        for i, (key, title, desc) in enumerate(lighting.EFFECTS):
+            b = QPushButton(" " + title)
             b.setObjectName("funcChip")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
-            b.setMinimumHeight(36)
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _=False, k=kind: self._kind_clicked(k))
-            self.kind_buttons[kind] = b
-            krow.addWidget(b, 1)
-        lay.addLayout(krow)
-        self.hot_speed = SliderRow("Скорость вращения (1–15)", 1, 15)
-        self.hot_speed.valueChanged.connect(self._set_speed)
-        lay.addWidget(self.hot_speed)
-        lay.addWidget(hint("Динамическая подсветка геймпада всегда горит на обоих кольцах одними цветами. "
-                           "Отдельно левое или правое кольцо настраивается в «Статической» подсветке."))
-
-        lay.addWidget(divider())
-        gl2 = QLabel("ПРЕСЕТЫ (ЦВЕТА МОЖНО МЕНЯТЬ)")
-        gl2.setObjectName("groupLabel")
-        lay.addWidget(gl2)
-        pg = QGridLayout()
-        pg.setHorizontalSpacing(6)
-        pg.setVerticalSpacing(6)
-        for i, (title, c1, c2) in enumerate(lighting.DYNAMIC_PRESETS):
-            b = QPushButton(" " + title)
-            b.setObjectName("funcChip")
-            b.setCursor(Qt.PointingHandCursor)
-            b.setIcon(_pair_icon(c1, c2, 4))
             b.setIconSize(QSize(24, 24))
-            b.setToolTip(f"Пресет: {c1} → {c2}. Нажмите, чтобы применить; цвета можно изменить ниже.")
-            b.clicked.connect(lambda _=False, a=c1, bg=c2: self._apply_preset(a, bg))
-            pg.addWidget(b, i // 4, i % 4)
-        for c in range(4):
-            pg.setColumnStretch(c, 1)
-        lay.addLayout(pg)
+            b.setMinimumHeight(36)
+            b.setToolTip(desc)
+            b.clicked.connect(lambda _=False, k=key: self._effect_selected(k))
+            self.effect_btns[key] = b
+            eg.addWidget(b, i // 3, i % 3)
+        for c in range(3):
+            eg.setColumnStretch(c, 1)
+        lay.addLayout(eg)
+        self.effect_desc = hint("")
+        lay.addWidget(self.effect_desc)
 
         lay.addWidget(divider())
-        gl3 = QLabel("ЦВЕТА ЭФФЕКТА")
-        gl3.setObjectName("groupLabel")
-        lay.addWidget(gl3)
-        self.dyn_a_btn = ColorButton()
-        self.dyn_b_btn = ColorButton()
-        r1 = QHBoxLayout()
-        r1.addWidget(QLabel("Цвет A (основной)"))
-        r1.addStretch(1)
-        r1.addWidget(self.dyn_a_btn)
-        r2 = QHBoxLayout()
-        r2.addWidget(QLabel("Цвет B (фоновый)"))
-        r2.addStretch(1)
-        r2.addWidget(self.dyn_b_btn)
-        lay.addLayout(r1)
-        lay.addLayout(r2)
-        lay.addWidget(hint("Цвета применяются сразу и включают динамическую тему. Они общие для «перелива» и «колеса» — "
-                           "у каждого типа свои сохранённые цвета."))
-        self.dyn_a_btn.colorChanged.connect(lambda _c: self._dyn_color_changed("a"))
-        self.dyn_b_btn.colorChanged.connect(lambda _c: self._dyn_color_changed("b"))
+        gc = QLabel("ЦВЕТА КОЛЕЦ — ДЛЯ КАЖДОГО СТИКА СВОИ")
+        gc.setObjectName("groupLabel")
+        lay.addWidget(gc)
+        cg = QGridLayout()
+        cg.setHorizontalSpacing(14)
+        cg.setVerticalSpacing(6)
+        for col, title in ((0, "ЛЕВОЕ КОЛЬЦО"), (1, "ПРАВОЕ КОЛЬЦО")):
+            h = QLabel(title)
+            h.setObjectName("groupLabel")
+            cg.addWidget(h, 0, col)
+        self.color_btns: dict[str, ColorButton] = {}
+        for r, (suffix, label) in enumerate((("main", "Основной цвет"), ("alt", "Второй цвет")), start=1):
+            for c, side in enumerate(("left", "right")):
+                key = f"{side}_{suffix}"
+                box = QHBoxLayout()
+                box.setSpacing(8)
+                lab = QLabel(label)
+                lab.setObjectName("hint")
+                btn = ColorButton(self.effect_cfg[key])
+                btn.setMinimumWidth(104)
+                btn.setToolTip(f"{'Левое' if side == 'left' else 'Правое'} кольцо: {'основной' if suffix == 'main' else 'второй'} цвет эффекта")
+                btn.colorChanged.connect(lambda col, k=key: self._effect_color_changed(k, col))
+                self.color_btns[key] = btn
+                box.addWidget(lab)
+                box.addStretch(1)
+                box.addWidget(btn)
+                cg.addLayout(box, r, c)
+        lay.addLayout(cg)
+        lay.addWidget(hint("У левого и правого кольца свои основной и второй цвета. Второй цвет — второй цвет перехода или "
+                           "фона; чёрный (#000000) даёт затухание в темноту. В «Дыхании» используется основной цвет, "
+                           "в «Радуге» — его оттенок."))
+
+        lay.addWidget(divider())
+        gs = QLabel("СКОРОСТЬ И ЯРКОСТЬ")
+        gs.setObjectName("groupLabel")
+        lay.addWidget(gs)
+        self.effect_speed = SliderRow("Скорость (1–15)", 1, 15)
+        self.effect_speed.setValue(self.effect_cfg["speed"])
+        self.effect_speed.valueChanged.connect(self._effect_speed_changed)
+        lay.addWidget(self.effect_speed)
+        self.effect_brightness = SliderRow("Яркость (%)", 5, 100, step=5)
+        self.effect_brightness.setValue(self.effect_cfg["brightness"])
+        self.effect_brightness.valueChanged.connect(self._effect_brightness_changed)
+        lay.addWidget(self.effect_brightness)
+        lay.addWidget(hint("Эффект воспроизводится программой, пока она запущена (можно свернуть в трей): кадры пишутся "
+                           "в память геймпада без износа флеша. При выходе подсветка вернётся к статическим цветам профиля. "
+                           "Для эффекта нужен активный профиль — он включится автоматически."))
         lay.addStretch(1)
         return p
 
@@ -412,51 +420,32 @@ class LedsPage(BasePage):
     def _mode_clicked(self, key: str) -> None:
         if self._loading or not self.connected:
             return
-        if key == self.mode:
-            self._sync_mode_buttons()
-            if key != "off":
-                self._auto_activate()
+        if key == "dynamic":
+            if self.effect_enabled and self.mode == "dynamic":
+                self._send_effect(activate=True)
+            else:
+                self._enable_dynamic(activate=True)
             return
+        self._disable_effect()
         self.mode = key
         self._sync_mode_buttons()
-        target = MODE_TO_THEME.get(key, self.dyn_kind)
-        if target != self.window.theme_value:
+        target = MODE_TO_THEME[key]
+        if self.window.theme_value != target:
             self._pending_theme = target
             self._pending_since = time.monotonic()
             self.window.req.setTheme.emit(target)
-        if key != "off":
+        if key == "static":
             self._auto_activate()
         self.refresh()
 
     def _sync_mode_buttons(self) -> None:
+        was = self._loading
         self._loading = True
         try:
             for key, btn in self.mode_buttons.items():
                 btn.setChecked(key == self.mode)
         finally:
-            self._loading = False
-
-    def _kind_clicked(self, kind: int) -> None:
-        if self._loading or not self.connected:
-            self._sync_kind_buttons()
-            return
-        if kind == self.dyn_kind:
-            self._sync_kind_buttons()
-            self._auto_activate()
-            return
-        self.dyn_kind = kind
-        self.mode = "dynamic"
-        self._sync_kind_buttons()
-        if self.window.theme_value != kind:
-            self._pending_theme = kind
-            self._pending_since = time.monotonic()
-            self.window.req.setTheme.emit(kind)
-        self._auto_activate()
-        self.refresh()
-
-    def _sync_kind_buttons(self) -> None:
-        for kind, btn in self.kind_buttons.items():
-            btn.setChecked(kind == self.dyn_kind)
+            self._loading = was
 
     def _ensure_theme(self, target: int) -> None:
         if self.connected and self.window.theme_value != target:
@@ -478,46 +467,144 @@ class LedsPage(BasePage):
         if self.connected and self.doc is not None:
             self.window.req.setActiveSlot.emit(self.window.edit_slot)
 
-    # ------------------------------------------------------------ динамика
-    def _dyn_color_changed(self, which: str) -> None:
-        if self._loading or self.doc is None:
-            return
-        a = self.dyn_a_btn.color() if which == "a" else self.dyn_a
-        b = self.dyn_b_btn.color() if which == "b" else self.dyn_b
-        self.dyn_a, self.dyn_b = a, b
-        self._apply_dyn_colors(a, b)
+    # ------------------------------------------------------------ динамика: эффекты
+    def _save_effect_now(self) -> None:
+        self._save_timer.stop()
+        self.effect_cfg = lighting.normalize_effect(self.effect_cfg)
+        self.effect_cfg["enabled"] = bool(self.effect_enabled)
+        self.window.settings["led_effect"] = dict(self.effect_cfg)
+        app_settings.save_settings(self.window.settings)
 
-    def _apply_dyn_colors(self, a: str, b: str) -> None:
-        if self._loading or self.doc is None:
-            return
+    def _schedule_save_effect(self) -> None:
+        self._save_timer.start()
+
+    def _send_effect(self, activate: bool = False) -> None:
+        cfg = lighting.normalize_effect(self.effect_cfg)
+        cfg["enabled"] = bool(self.effect_enabled)
+        cfg["slot"] = self.window.edit_slot
+        payload = dict(cfg)
+        payload["activate"] = bool(activate)
+        self.window.req.setEffect.emit(payload)
+
+    def _reset_preview_phase(self) -> None:
+        self._preview_phase = 0.0
+        self._preview_last = None
+
+    def _enable_dynamic(self, activate: bool = True) -> None:
         self.mode = "dynamic"
-        if self.dyn_kind == 3:
-            self.edit_section("led_hotwheel", lambda s: s["led_hotwheel"].update(color=a, bg_color=b))
+        self.effect_enabled = True
+        self._sync_mode_buttons()
+        self._reset_preview_phase()
+        self._save_effect_now()
+        self._send_effect(activate=activate)
+        self.refresh()
+
+    def _disable_effect(self) -> None:
+        self.effect_enabled = False
+        self._preview_timer.stop()
+        self._reset_preview_phase()
+        self._save_effect_now()
+        self._send_effect(activate=False)
+
+    def on_effect_active(self, on: bool) -> None:
+        """Воркер сообщил, что эффект включён или выключен (в т.ч. автоотключение при восстановлении бэкапа)."""
+        on = bool(on)
+        self.effect_enabled = on
+        self.effect_cfg["enabled"] = on
+        if on:
+            self.mode = "dynamic"
         else:
-            self.edit_section("led_dynamic", lambda s: s["led_dynamic"].update(color=a, bg_color=b))
-        self._ensure_theme(self.dyn_kind)
-        self._auto_activate()
+            self._preview_timer.stop()
+            self._reset_preview_phase()
+        self._sync_mode_buttons()
+        if self.doc is not None:
+            self.refresh()
 
-    def _apply_preset(self, a: str, b: str) -> None:
-        if self._loading or self.doc is None:
+    def _effect_selected(self, key: str) -> None:
+        if self._loading or key not in lighting.EFFECT_KEYS:
             return
-        self.dyn_a, self.dyn_b = a, b
-        self._loading = True
-        try:
-            self.dyn_a_btn.setColor(a)
-            self.dyn_b_btn.setColor(b)
-        finally:
-            self._loading = False
-        self._apply_dyn_colors(a, b)
+        self.effect_cfg = lighting.normalize_effect({**self.effect_cfg, "effect": key})
+        self._refresh_effect_icons()
+        self._update_effect_desc()
+        self._reset_preview_phase()
+        if not self.effect_enabled:
+            self._enable_dynamic(activate=True)
+            return
+        self._save_effect_now()
+        self._send_effect(activate=False)
+        self.refresh()
 
-    def _set_speed(self, value) -> None:
+    def _effect_color_changed(self, key: str, color: str) -> None:
+        if self._loading or key not in ("left_main", "left_alt", "right_main", "right_alt"):
+            return
+        self.effect_cfg = lighting.normalize_effect({**self.effect_cfg, key: color})
+        self._refresh_effect_icons()
+        self._save_effect_now()
+        if self.effect_enabled:
+            self._send_effect(activate=False)
+            self.refresh()
+
+    def _effect_speed_changed(self, value) -> None:
         if self._loading:
             return
-        self.edit_section("led_hotwheel", lambda s: s["led_hotwheel"].__setitem__("speed", int(value)))
-        self.dyn_kind = 3
-        self.mode = "dynamic"
-        self._ensure_theme(3)
-        self._auto_activate()
+        self.effect_cfg = lighting.normalize_effect({**self.effect_cfg, "speed": int(value)})
+        self._schedule_save_effect()
+        if self.effect_enabled:
+            self._send_effect(activate=False)
+
+    def _effect_brightness_changed(self, value) -> None:
+        if self._loading:
+            return
+        self.effect_cfg = lighting.normalize_effect({**self.effect_cfg, "brightness": int(value)})
+        self._schedule_save_effect()
+        if self.effect_enabled:
+            self._send_effect(activate=False)
+
+    def _update_effect_desc(self) -> None:
+        title = lighting.EFFECT_TITLES.get(self.effect_cfg["effect"], "")
+        desc = ""
+        for key, t, d in lighting.EFFECTS:
+            if key == self.effect_cfg["effect"]:
+                desc = d
+                break
+        self.effect_desc.setText(f"<b>{title}.</b> {desc}" if desc else "")
+
+    def _refresh_effect_icons(self) -> None:
+        probe = dict(self.effect_cfg)
+        probe["brightness"] = 100
+        for key, title, _desc in lighting.EFFECTS:
+            try:
+                cols = lighting.render_effect(key, 0.31, probe)
+            except (KeyError, ValueError):
+                cols = ["#222630"] * 24
+            self.effect_btns[key].setIcon(_ring_icon(cols[:12], 24))
+
+    def _sync_preview_timer(self) -> None:
+        show = (self.effect_enabled and self.mode == "dynamic" and self.connected
+                and self.doc is not None and self.isVisible())
+        if show:
+            if not self._preview_timer.isActive():
+                self._preview_last = None
+                self._preview_timer.start()
+        else:
+            self._preview_timer.stop()
+
+    def _preview_tick(self) -> None:
+        if not self.effect_enabled or self.mode != "dynamic" or self.doc is None or not self.isVisible():
+            self._preview_timer.stop()
+            return
+        now = time.monotonic()
+        if self._preview_last is not None:
+            dt = max(0.0, min(0.25, now - self._preview_last))
+            self._preview_phase = (self._preview_phase + dt * lighting.effect_rate(self.effect_cfg["speed"])) % 1.0
+        self._preview_last = now
+        try:
+            colors = lighting.render_effect(self.effect_cfg["effect"], self._preview_phase, self.effect_cfg)
+        except (KeyError, ValueError):
+            return
+        self.pad.set_led_colors(colors)
+        self.pad.lilac = (self.window.status_data.get("edition") == 3)
+        self.pad.update()
 
     # ------------------------------------------------------------ статика: кольца
     def _scope_clicked(self, key: str) -> None:
@@ -647,7 +734,9 @@ class LedsPage(BasePage):
         cur_ok = cur in (0, 1, 2) and self.doc["slots"][cur]["flag"] == "enabled"
         n = self.window.edit_slot
         edit_ok = self.doc["slots"][n]["flag"] == "enabled"
-        if cur_ok and cur == n:
+        if cur_ok and (cur == n or (self.mode == "dynamic" and self.effect_enabled)):
+            # эффект-анимация пишет кадры в активный профиль, поэтому при активном пользовательском профиле
+            # предупреждать не о чем; для статики важнее, что редактируется именно активный профиль
             self.active_note.hide()
             self.activate_btn.hide()
             return
@@ -672,31 +761,29 @@ class LedsPage(BasePage):
 
     def refresh(self) -> None:
         if self.doc is None:
+            self._sync_preview_timer()
             return
         wt = self.window.theme_value
         if self._pending_theme is not None:
             if wt == self._pending_theme or (time.monotonic() - self._pending_since) > 3.0:
                 self._pending_theme = None
         theme = self._pending_theme if self._pending_theme is not None else wt
-        if self._pending_theme is None:
+        if self.effect_enabled:
+            self.mode = "dynamic"
+        elif self._pending_theme is None:
             if theme == 5:
                 self.mode = "off"
             elif theme == 4:
                 self.mode = "static"
             elif theme in (2, 3):
-                self.mode = "dynamic"
-                self.dyn_kind = theme
+                self.mode = "dynamic"        # встроенный аппаратный эффект геймпада
         if self.mode not in ("off", "static", "dynamic"):
             self.mode = "off"
 
         s, _ = self.display_slot()
         colors = custom_led_colors(s)
-        dyn = s["led_dynamic"]
-        hot = s["led_hotwheel"]
-        if self.dyn_kind == 3:
-            self.dyn_a, self.dyn_b = hot["color"], hot["bg_color"]
-        else:
-            self.dyn_a, self.dyn_b = dyn["color"], dyn["bg_color"]
+        self.effect_cfg = lighting.normalize_effect(self.effect_cfg)
+        legacy = self.mode == "dynamic" and not self.effect_enabled and theme in (2, 3)
 
         self._loading = True
         try:
@@ -715,19 +802,29 @@ class LedsPage(BasePage):
                 sw.setToolTip(f"Светодиод {i + 1} ({'левое' if i < 12 else 'правое'} кольцо): {colors[i]}")
             self.swatches[self.selected_led].setChecked(True)
             self.custom_color.setColor(colors[self.selected_led])
-            # динамика
-            for kind, b in self.kind_buttons.items():
-                b.setChecked(kind == self.dyn_kind)
-            self.dyn_a_btn.setColor(self.dyn_a)
-            self.dyn_b_btn.setColor(self.dyn_b)
-            speed = hot.get("speed")
-            self.hot_speed.setValue(int(speed) if isinstance(speed, int) and 1 <= speed <= 15 else 7)
-            self.hot_speed.setVisible(self.dyn_kind == 3)
+            # динамика: эффект и цвета колец
+            active_effect = self.effect_cfg["effect"] if (self.effect_enabled or legacy) else ""
+            for key, btn in self.effect_btns.items():
+                btn.setChecked(key == active_effect)
+            self._update_effect_desc()
+            for key, btn in self.color_btns.items():
+                btn.setColor(self.effect_cfg[key])
+            self.effect_speed.setValue(int(self.effect_cfg["speed"]))
+            self.effect_brightness.setValue(int(self.effect_cfg["brightness"]))
+            if legacy:
+                self.hardware_note.setText(
+                    f"Сейчас на геймпаде включён встроенный эффект (тема {theme}). Нажмите на эффект выше — U2 Control "
+                    "включит свою анимацию с отдельными цветами левого и правого кольца.")
+                self.hardware_note.show()
+            else:
+                self.hardware_note.hide()
             # предпросмотр на фото
             if self.mode == "static":
                 preview = colors
-            elif self.mode == "dynamic":
-                preview = [lighting.mix(self.dyn_a, self.dyn_b, (i % 12) / 11.0) for i in range(24)]
+            elif self.mode == "dynamic" and self.effect_enabled:
+                preview = lighting.render_effect(self.effect_cfg["effect"], self._preview_phase, self.effect_cfg)
+            elif self.mode == "dynamic" and legacy:
+                preview = led_preview(s, theme)
             else:
                 preview = None
             self.pad.select_leds = (self.mode == "static")
@@ -738,7 +835,16 @@ class LedsPage(BasePage):
         finally:
             self._loading = False
         self._update_selected_led()
+        self._sync_preview_timer()
 
     def on_show(self) -> None:
         self._refresh_pattern_icons()
+        self._refresh_effect_icons()
         self._refresh_mode_icons()
+        self.refresh()
+        self._sync_preview_timer()
+
+    def on_hide(self) -> None:
+        self._preview_timer.stop()
+        if self._save_timer.isActive():
+            self._save_effect_now()

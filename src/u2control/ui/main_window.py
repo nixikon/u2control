@@ -6,12 +6,12 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QSize, Qt, QThread, QTimer
+from PySide6.QtCore import QMetaObject, QSize, Qt, QThread, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton,
                                QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, config, paths
+from .. import APP_NAME, __version__, config, lighting, paths
 from .. import settings as app_settings
 from ..live import XInputReader
 from ..remap.engine import default_config, normalize_config
@@ -348,6 +348,7 @@ class MainWindow(QMainWindow):
         self.req.flush.connect(self.worker.flush)
         self.req.setTheme.connect(self.worker.set_theme)
         self.req.setActiveSlot.connect(self.worker.set_active_slot)
+        self.req.setEffect.connect(self.worker.set_effect)
         self.req.applyMacro.connect(self.worker.apply_macro)
         self.req.readMacro.connect(self.worker.read_macro)
         self.req.makeBackup.connect(self.worker.make_backup)
@@ -361,6 +362,7 @@ class MainWindow(QMainWindow):
         self.worker.docEdited.connect(self._on_doc_edited)
         self.worker.saveState.connect(self._on_save_state)
         self.worker.themeChanged.connect(self._on_theme)
+        self.worker.effectActive.connect(self._on_effect_active)
         self.worker.backupDone.connect(self._on_backup_done)
         self.worker.macroApplied.connect(self._on_macro_applied)
         self.worker.macroRead.connect(self._on_macro_read)
@@ -369,6 +371,8 @@ class MainWindow(QMainWindow):
 
         self.thread.started.connect(self.worker.start)
         self.thread.start()
+        # сохранённый эффект подсветки: если он был включён, воркер возобновит анимацию при подключении
+        self.req.setEffect.emit({**lighting.normalize_effect(self.settings.get("led_effect")), "activate": True})
 
     # ---- слоты сигналов воркера (выполняются в UI-потоке) ----
     def _on_connected(self, connected: bool, status: dict) -> None:
@@ -405,6 +409,15 @@ class MainWindow(QMainWindow):
         page = self._current_page()
         if page is not None:
             page.on_theme(theme)
+
+    def _on_effect_active(self, on: bool) -> None:
+        cfg = lighting.normalize_effect(self.settings.get("led_effect"))
+        cfg["enabled"] = bool(on)
+        self.settings["led_effect"] = cfg
+        app_settings.save_settings(self.settings)
+        page = self.pages.get("leds")
+        if page is not None:
+            page.on_effect_active(bool(on))
 
     def _on_save_state(self, state: str, text: str) -> None:
         self._save_state = (state, text)
@@ -619,11 +632,18 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         try:
-            self.req.shutdown.emit()
+            if self.thread.isRunning():
+                # блокирующий вызов: воркер успевает вернуть статические цвета подсветки и закрыть HID
+                QMetaObject.invokeMethod(self.worker, "shutdown", Qt.BlockingQueuedConnection)
             self.thread.quit()
             self.thread.wait(2500)
         except Exception:
-            pass
+            try:
+                self.req.shutdown.emit()
+                self.thread.quit()
+                self.thread.wait(2500)
+            except Exception:
+                pass
         if self.tray is not None:
             self.tray.hide()
 

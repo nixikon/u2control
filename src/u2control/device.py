@@ -14,6 +14,29 @@ RETRIES = 12
 RECV_TIMEOUT = 0.3
 RETRY_PAUSE = 0.01
 
+LED_SINGLE_OFFSET = 1292      # начало секции led_single в записи (3 × 100 байт)
+LED_SINGLE_SIZE = 100
+LED_COLORS_START = 4          # после flag (4 байта) идут 24 цвета по 4 байта
+
+
+def encode_led_colors(colors) -> bytes:
+    """24 цвета ``#rrggbb`` -> 96 байт для led_single.colors (``u32 0x00RRGGBB`` little-endian)."""
+    if len(colors) != 24:
+        raise ValueError("нужно ровно 24 цвета светодиодов")
+    out = bytearray()
+    for color in colors:
+        s = str(color).strip()
+        if s.startswith("#"):
+            s = s[1:]
+        if len(s) != 6:
+            raise ValueError(f"некорректный цвет светодиода: {color!r}")
+        try:
+            value = int(s, 16)
+        except ValueError as err:
+            raise ValueError(f"некорректный цвет светодиода: {color!r}") from err
+        out += struct.pack("<I", value)
+    return bytes(out)
+
 
 class DeviceError(Exception):
     """Ошибка обмена с геймпадом."""
@@ -201,6 +224,18 @@ class Ultimate2Device:
             self.report(True)
             raise
         self._save()
+
+    def write_led_stream(self, slot: int, colors) -> None:
+        """Записать 24 цвета ``led_single`` слота в RAM без CMD_COMMIT (для анимаций).
+
+        Не выключает input-отчёты и не трогает флеш: приложение может обновлять кадры
+        эффекта ~20 раз в секунду, а сохранённые во флеше статические цвета остаются целы.
+        """
+        if slot not in (0, 1, 2):
+            raise ValueError("некорректный слот подсветки")
+        payload = encode_led_colors(colors)
+        base = LED_SINGLE_OFFSET + LED_SINGLE_SIZE * slot + LED_COLORS_START
+        self._write(payload, 0, len(payload), protocol.CFG_SIZE, base=base)
 
     def read_macro(self, mode: int, slot: int, index: int, size: int) -> bytes:
         """Шаги макроса ``index`` слота ``slot`` (первые ``size`` байт)."""

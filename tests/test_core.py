@@ -199,13 +199,81 @@ class LightingTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             lighting.custom_pattern("nope", "#000000", "#000000", "#000000")
 
-    def test_preset_lists(self):
+    def test_effect_list_and_normalize(self):
         from u2control import lighting
-        self.assertGreaterEqual(len(lighting.DYNAMIC_PRESETS), 12)
-        self.assertEqual(len({t for t, _a, _b in lighting.DYNAMIC_PRESETS}), len(lighting.DYNAMIC_PRESETS))
-        for _title, c1, c2 in lighting.DYNAMIC_PRESETS:
-            self.assertTrue(lighting.HEX_RE.match(c1) and lighting.HEX_RE.match(c2))
-        self.assertFalse(hasattr(lighting, "HOTWHEEL_PRESETS"))
+        self.assertGreaterEqual(len(lighting.EFFECTS), 9)
+        keys = [k for k, _t, _d in lighting.EFFECTS]
+        self.assertEqual(len(keys), len(set(keys)))
+        for key, title, desc in lighting.EFFECTS:
+            self.assertTrue(key and title and desc)
+        self.assertEqual(lighting.normalize_effect(None), lighting.DEFAULT_EFFECT)
+        cfg = lighting.normalize_effect({
+            "effect": "wave", "left_main": "#FF0000", "left_alt": "bad", "right_main": "#00ff00",
+            "right_alt": "#0000FF", "speed": 99, "brightness": 1, "enabled": True, "slot": 2,
+        })
+        self.assertEqual(cfg["effect"], "wave")
+        self.assertEqual(cfg["left_main"], "#ff0000")
+        self.assertEqual(cfg["left_alt"], lighting.DEFAULT_EFFECT["left_alt"])
+        self.assertEqual(cfg["right_alt"], "#0000ff")
+        self.assertEqual(cfg["speed"], 15)
+        self.assertEqual(cfg["brightness"], 5)
+        self.assertTrue(cfg["enabled"])
+        self.assertEqual(cfg["slot"], 2)
+        bad = lighting.normalize_effect({"effect": "nope", "speed": "x", "brightness": None, "slot": 9})
+        self.assertEqual(bad["effect"], lighting.DEFAULT_EFFECT["effect"])
+        self.assertEqual(bad["speed"], lighting.DEFAULT_EFFECT["speed"])
+        self.assertEqual(bad["brightness"], lighting.DEFAULT_EFFECT["brightness"])
+        self.assertEqual(bad["slot"], lighting.DEFAULT_EFFECT["slot"])
+        self.assertFalse(bad["enabled"])
+
+    def test_render_effects(self):
+        from u2control import lighting
+        cfg = lighting.normalize_effect({
+            "left_main": "#ff0000", "left_alt": "#00ff00",
+            "right_main": "#0000ff", "right_alt": "#00ffff",
+            "brightness": 100,
+        })
+        for key in lighting.EFFECT_KEYS:
+            frames = []
+            for phase in (0.0, 0.2, 0.5, 0.9):
+                cols = lighting.render_effect(key, phase, cfg)
+                self.assertEqual(len(cols), 24, key)
+                self.assertTrue(all(lighting.HEX_RE.match(c) for c in cols), key)
+                frames.append(tuple(cols))
+            self.assertGreaterEqual(len(set(frames)), 2, f"эффект {key} не меняется со временем")
+            # цвета левого и правого кольца независимы
+            self.assertNotEqual(frames[1][:12], frames[1][12:], f"эффект {key}: кольца должны отличаться цветами")
+        # «Дыхание» использует основной цвет каждого кольца
+        breathe = lighting.render_effect("breathe", 0.5, cfg)
+        self.assertEqual(breathe[:12], ["#ff0000"] * 12)
+        self.assertEqual(breathe[12:], ["#0000ff"] * 12)
+        # «Плавный перелив»: фаза 0 — основные цвета, фаза 0.5 — вторые
+        fade0 = lighting.render_effect("fade", 0.0, cfg)
+        self.assertEqual(fade0[:12], ["#ff0000"] * 12)
+        self.assertEqual(fade0[12:], ["#0000ff"] * 12)
+        fade_half = lighting.render_effect("fade", 0.5, cfg)
+        self.assertEqual(fade_half[:12], ["#00ff00"] * 12)
+        self.assertEqual(fade_half[12:], ["#00ffff"] * 12)
+        # яркость 50% затемняет вдвое
+        dim = lighting.normalize_effect({**cfg, "brightness": 50})
+        blink = lighting.render_effect("blink", 0.25, dim)
+        self.assertEqual(blink[:12], ["#800000"] * 12)
+        self.assertEqual(blink[12:], ["#000080"] * 12)
+        # частота растёт со скоростью
+        rates = [lighting.effect_rate(v) for v in range(1, 16)]
+        self.assertTrue(all(b > a for a, b in zip(rates, rates[1:])))
+        with self.assertRaises(KeyError):
+            lighting.render_effect("nope", 0.0, cfg)
+
+    def test_encode_led_colors(self):
+        from u2control.device import encode_led_colors
+        payload = encode_led_colors(["#010203"] * 24)
+        self.assertEqual(len(payload), 96)
+        self.assertEqual(payload[:4], bytes([0x03, 0x02, 0x01, 0x00]))
+        with self.assertRaises(ValueError):
+            encode_led_colors(["#010203"] * 23)
+        with self.assertRaises(ValueError):
+            encode_led_colors(["bad"] * 24)
 
     def test_scope_colors(self):
         from u2control import lighting
